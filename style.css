@@ -1251,3 +1251,8 @@ dialog li {
 #orbital-diagram [role='button']:focus { outline: 1px solid #23765e; }
 .orbital-browser .orbital-table { max-height: 340px; }
 .orbital-browser table { font-size: 10px; }
+.dipole-controls select {
+  width: auto;
+  max-width: 100%;
+  font-size: 11px;
+}

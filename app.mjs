@@ -144,6 +144,7 @@ const viewer = new MolecularViewer($('viewer'), (index) => {
 let picks = [];
 let measurementIds = [];
 let displayedAtoms = [];
+let displayedLabels = [];
 viewer.ready.catch((e) => {
   $('viewer').replaceChildren(
     Object.assign(document.createElement('div'), {
@@ -245,6 +246,7 @@ function renderHistory() {
   renderFiles();
 }
 function renderAll() {
+  $('dipole-convention').value = ['chemistry','physical'].includes(session.dipoleConvention) ? session.dipoleConvention : 'chemistry';
   renderProjects();
   renderHistory();
   renderMolecule();
@@ -342,6 +344,7 @@ function updateMeasurement({ scanType } = {}) {
 }
 function renderCalculation() {
   const s = p().calculation;
+  s.orbitalGuess ??= 'HF';
   studiesUI?.syncSelection(null, false);
   for (const [key] of Object.entries(defaults())) {
     const el = $(key);
@@ -400,7 +403,11 @@ function renderCalculation() {
   $('weights-field').hidden = !s.stateAverage;
   $('steps-field').hidden = !['optimize', 'excitedOptimize', 'scan'].includes(s.task);
   $('frozen-field').hidden = !['MP2', 'CCSD'].includes(s.method);
-  $('capability-note').textContent = METHODS[s.method].multireference
+  $('capability-note').textContent = s.method === 'CCSD'
+    ? 'CCSD properties use the native coupled-cluster response driver, which requires one process in this Dalton version.'
+    : s.method === 'SOPPA'
+      ? 'SOPPA uses an MP2 reference. Excitations and polarizability support MPI; magnetic properties require one process.'
+      : METHODS[s.method].multireference
     ? 'Guided active spaces use C1 symmetry. Roots share the selected spin; their identities can change with geometry.'
     : 'HF/DFT energy and geometry tasks support restricted high-spin references. Excitations use singlet CIS (HF) or TDA-DFT. All guided calculations use C1 symmetry.';
   const check = validateCalculation(p().molecule, calculationTemplateSettings(), p().prepared);
@@ -428,8 +435,8 @@ function renderCalculation() {
     s.multiplicity !== 1
       ? 'Reference preparation is currently available for singlets; use expert input for restricted open-shell starting orbitals.'
       : p().prepared
-        ? 'Reference ready. Select active orbitals below. Unselected orbitals fill the inactive and virtual spaces.'
-        : 'Prepare HF orbitals to select them visually. Without a selection, Dalton uses its default orbital ordering.';
+        ? `${p().prepared.referenceMethod === 'MP2' ? 'MP2 natural' : 'HF canonical'} reference ready. Select active orbitals below. Unselected orbitals fill the inactive and virtual spaces.`
+        : `Prepare ${s.orbitalGuess === 'MP2' ? 'MP2 natural' : 'HF canonical'} orbitals to select them visually. Without a selection, Dalton uses its default orbital ordering.`;
   renderActiveOrbitals();
   const executionError = renderExecution();
   $('run').disabled =
@@ -499,7 +506,7 @@ function renderActiveOrbitals() {
       renderCalculation();
       scheduleSave();
     };
-    text.textContent = `MO ${o.id} · occ ${o.occupation.toFixed(2)}${o.energy == null ? '' : ` · ${o.energy.toFixed(4)} Eh`}`;
+    text.textContent = `MO ${o.id} · occ ${o.occupation.toFixed(5)}${!data.energiesMeaningful || o.energy == null ? '' : ` · ${o.energy.toFixed(4)} Eh`}`;
     button.textContent = 'View';
     button.className = 'text-button';
     button.type = 'button';
@@ -512,17 +519,22 @@ function renderActiveOrbitals() {
   }
   el.append(list);
 }
-function updateDipoleControl(results = null, run = null) {
+function updateDipoleControl(results = null, run = null, reset = true) {
   const vector = results?.dipoleComponents;
-  $('show-dipole').checked = false;
+  const convention = $('dipole-convention').value;
+  if (reset) $('show-dipole').checked = false;
   $('show-dipole').disabled = !vector;
+  $('dipole-convention').hidden = !vector;
+  $('dipole-convention').disabled = !vector || !!dipoleNeedsRerun(run);
   $('dipole-display-note').hidden = !vector;
-  $('dipole-label').textContent = 'Dipole vector';
+  $('dipole-label').textContent = convention === 'chemistry' ? 'Chemistry dipole arrow' : 'Physical dipole vector μ';
   if (vector) {
-    const display = dipoleDisplay(vector);
+    const display = dipoleDisplay(vector, [0,0,0], convention);
     $('dipole-label').textContent += ` · ${(results.dipoleDebye ?? display.magnitudeDebye).toFixed(5)} D`;
     $('dipole-display-note').textContent = display.visible
-      ? 'Arrow length: 1 Å per Debye, capped at 3 Å. Points from negative toward positive charge.'
+      ? (convention === 'chemistry'
+          ? 'Chemistry arrow: δ+ → δ−, with a crossbar at δ+. Reported components use physical μ (− → +). '
+          : 'Physical μ: negative → positive. ') + 'Length: 1 Å per Debye, capped at 3 Å.'
       : `Below ${DIPOLE_ARROW_MIN_DEBYE} D: no arrow is drawn. The calculated value is retained.`;
     if (dipoleNeedsRerun(run)) {
       $('show-dipole').disabled = true;
@@ -538,8 +550,9 @@ async function refreshViewer() {
   await viewer.structure(toXYZ(p().molecule), fingerprint(p().molecule, p().calculation));
   if (version !== viewerVersion) return;
   displayedAtoms = p().molecule.atoms;
+  displayedLabels = displayedAtoms.map((a,i)=>`${a.symbol}${i+1}`);
   picks = [];
-  viewer.representation($('representation').value === 'space', $('atom-labels').checked);
+  viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
   $('viewer-title').textContent = p().molecule.name;
   $('viewer-caption').textContent =
     'Drag to rotate · scroll to zoom · click up to four atoms to measure';
@@ -580,10 +593,15 @@ async function showMolden(run) {
   else await viewer.structure(toXYZ(data.geometry), `${run.id}-geometry`);
   if (version !== viewerVersion) return;
   displayedAtoms = data.geometry.atoms;
+  displayedLabels = displayedAtoms.map((a,i)=>{
+    if (/^[A-Za-z0-9_+-]+$/.test(data.atomLabels[i] ?? '')) return data.atomLabels[i];
+    const original=run.molecule?.atoms.findIndex(b=>b.id===a.id) ?? -1;
+    return original>=0 ? `${a.symbol}${original+1}` : `${a.symbol}${i+1}`;
+  });
   picks = [];
   updateDipoleControl(run.results, run);
   viewer.dipole(null);
-  viewer.representation($('representation').value === 'space', $('atom-labels').checked);
+  viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
   $('orbital-controls').hidden = !data.orbitals.length;
   $('orbital-provenance').textContent =
     `${data.orbitalProvenance}${native && available ? ' Higher angular momentum surfaces use cube grids generated locally from Dalton’s native normalized AO polynomials.' : available ? '' : hasUnsupportedShells ? ' Rerun this calculation to export native orbital data for higher angular momentum surfaces.' : ' Surface rendering unavailable for this file or its size; the orbital table and raw file remain available.'}`;
@@ -703,7 +721,7 @@ function animateMode(run, index) {
         preserve: true,
       });
       displayedAtoms = atoms;
-      viewer.representation($('representation').value === 'space', $('atom-labels').checked);
+      viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
     }
     if (animation === token) token.frame = requestAnimationFrame(tick);
   };
@@ -744,7 +762,7 @@ function renderResults() {
   }
   const isMR = METHODS[s.method]?.multireference;
   $('results-title').textContent = run.name;
-  el.innerHTML = `<p class="intro">${escape(run.status)} · ${escape(run.created ? new Date(run.created).toLocaleString() : '')}<br>${escape(r.method ?? s.method ?? 'Expert input')} ${escape(s.method === 'DFT' ? s.functional : '')} / ${escape(s.basis ?? 'See input')} · ${((run.elapsedMs ?? 0) / 1000).toFixed(2)} s · ${run.execution?.effectiveProcesses ?? 1} ${(run.execution?.effectiveProcesses ?? 1) > 1 ? 'MPI processes' : 'process'}</p>${run.failure ? `<p class="error">${escape(run.failure)}</p>` : ''}${s.environment === 'water' ? `<p class="hint">PCM water · atomic-sphere cavity${s.task === 'optimize' ? ` · Force norm criterion ${s.pcmPrecision === 'strict' ? '1e-4' : '1e-3'} a.u.` : ''}</p>` : ''}${(r.issues ?? []).map((t) => `<p class="warning">${escape(t)}</p>`).join('')}${run.omitted?.length ? `<p class="warning">Artifacts omitted because of export limits: ${run.omitted.map((f) => escape(f.name)).join(', ')}.</p>` : ''}<div class="metric-grid"><div class="metric"><small>${s.task === 'excitedOptimize' ? 'Excited-state total' : escape(r.method ?? s.method ?? '')} energy / Eh</small><b>${r.energy == null ? 'Unavailable' : r.energy.toFixed(10)}</b></div><div class="metric"><small>Total molecular dipole${s.method === 'CCSD' ? ' (HF reference)' : ['excitations', 'excitedOptimize'].includes(s.task) ? ' (ground-state reference)' : ''} / Debye</small><b>${r.dipoleDebye == null ? 'Unavailable' : r.dipoleDebye.toFixed(5)}</b></div></div><div class="result-actions"><button id="clone-run" class="outline">Edit & rerun</button><button id="raw-output" class="outline" ${!outputArtifact(run) ? 'disabled' : ''}>Download output${artifact(run, 'DALTON.OUT') ? '' : ' tail'}</button><button id="run-inputs" class="outline">Download inputs</button><button id="export-results" class="outline">Results CSV</button><button id="delete-run" class="text-button">Delete run</button></div>`;
+  el.innerHTML = `<p class="intro">${escape(run.status)} · ${escape(run.created ? new Date(run.created).toLocaleString() : '')}<br>${escape(r.method ?? s.method ?? 'Expert input')} ${escape(s.method === 'DFT' ? s.functional : '')} / ${escape(s.basis ?? 'See input')} · ${((run.elapsedMs ?? 0) / 1000).toFixed(2)} s · ${run.execution?.effectiveProcesses ?? 1} ${(run.execution?.effectiveProcesses ?? 1) > 1 ? 'MPI processes' : 'process'}</p>${run.failure ? `<p class="error">${escape(run.failure)}</p>` : ''}${s.environment === 'water' ? `<p class="hint">PCM water · atomic-sphere cavity${s.task === 'optimize' ? ` · Force norm criterion ${s.pcmPrecision === 'strict' ? '1e-4' : '1e-3'} a.u.` : ''}</p>` : ''}${(r.issues ?? []).map((t) => `<p class="warning">${escape(t)}</p>`).join('')}${run.omitted?.length ? `<p class="warning">Artifacts omitted because of export limits: ${run.omitted.map((f) => escape(f.name)).join(', ')}.</p>` : ''}<div class="metric-grid"><div class="metric"><small>${s.task === 'excitedOptimize' ? 'Excited-state total' : escape(s.method === 'SOPPA' ? 'MP2 reference' : r.method ?? s.method ?? '')} energy / Eh</small><b>${r.energy == null ? 'Unavailable' : r.energy.toFixed(10)}</b></div><div class="metric"><small>Total molecular dipole${s.method === 'CCSD' && r.dipoleModel !== 'CCSD' ? ' (HF reference)' : ['excitations', 'excitedOptimize'].includes(s.task) ? ' (ground-state reference)' : ''} / Debye</small><b>${r.dipoleDebye == null ? 'Unavailable' : r.dipoleDebye.toFixed(5)}</b></div></div><div class="result-actions"><button id="clone-run" class="outline">Edit & rerun</button><button id="raw-output" class="outline" ${!outputArtifact(run) ? 'disabled' : ''}>Download output${artifact(run, 'DALTON.OUT') ? '' : ' tail'}</button><button id="run-inputs" class="outline">Download inputs</button><button id="export-results" class="outline">Results CSV</button><button id="delete-run" class="text-button">Delete run</button></div>`;
   if (run.execution?.ranks?.length) {
     const total = run.execution.ranks.reduce((sum, rank) => sum + (rank.wasmMemoryBytes ?? 0), 0);
     el.insertAdjacentHTML('beforeend', `<details><summary>MPI process diagnostics · ${(total / 1024 ** 3).toFixed(2)} GiB of WASM heaps</summary><pre>${escape(JSON.stringify(run.execution.ranks, null, 2))}</pre>${(run.rankLogs ?? []).map(log => `<details><summary>Rank ${log.rank} output tail</summary><pre>${escape(log.text)}</pre></details>`).join('')}</details>`);
@@ -912,6 +930,7 @@ function renderResults() {
       $('orbital-controls').hidden = true;
       await viewer.structure(toXYZ(mol), `${run.id}-step-${i}`);
       displayedAtoms = mol.atoms;
+      await viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
       picks = [];
       $('viewer-caption').textContent = `Optimization step ${i + 1}`;
     });
@@ -1030,7 +1049,8 @@ async function runCalculation(purpose = 'calculation', override = {}) {
   if (purpose === 'prepare') {
     if (s.multiplicity !== 1)
       throw new Error('Reference preparation currently requires a singlet.');
-    s.method = 'HF';
+    s.method = s.orbitalGuess === 'MP2' ? 'MP2' : 'HF';
+    s.frozenCore = 0;
     s.task = 'energy';
     s.mode = 'guided';
     s.activeIndices = [];
@@ -1082,7 +1102,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
       name:
         override.name ??
         (purpose === 'prepare'
-          ? 'HF orbital reference'
+          ? (s.method === 'MP2' ? 'MP2 natural orbital reference' : 'HF canonical orbital reference')
           : s.mode === 'expert'
             ? project.expert.name
             : `${s.method === 'DFT' ? s.functional : METHODS[s.method].label} · ${TASKS[s.task]}`),
@@ -1221,6 +1241,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
               if (data?.orbitals.length && artifact(run, 'DALTON.MOPUN'))
                 project.prepared = {
                   runId: run.id,
+                  referenceMethod: s.method,
                   orbitalCount: data.orbitals.length,
                   fingerprint: fingerprint(project.molecule, project.calculation),
                   orbitals: dec.decode(artifact(run, 'DALTON.MOPUN').data),
@@ -1659,7 +1680,9 @@ const studiesUI = studyWorkspace({
   },
   async showGeometry(mol) {
     displayedAtoms = mol.atoms;
+    displayedLabels = mol.atoms.map((a,i)=>`${a.symbol}${(p().molecule.atoms.findIndex(b=>b.id===a.id)+1)||i+1}`);
     await viewer.structure(toXYZ(mol), 'preview-' + uid());
+    await viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
   },
 });
 $('export-xyz').onclick = () => download('molecule.xyz', toXYZ(p().molecule));
@@ -1722,7 +1745,7 @@ for (const key of Object.keys(defaults())) {
       )
         s.inactive = (electrons - s.activeElectrons) / 2;
     }
-    if (['basis', 'charge', 'multiplicity'].includes(key)) {
+    if (['basis', 'charge', 'multiplicity', 'orbitalGuess'].includes(key)) {
       p().prepared = null;
       s.activeIndices = [];
     }
@@ -1767,7 +1790,7 @@ $('run').onclick = guard(() => runCalculation());
 $('cancel').onclick = cancel;
 $('prepare-orbitals').onclick = guard(() => runCalculation('prepare'));
 $('representation').onchange = $('atom-labels').onchange = guard(() =>
-  viewer.representation($('representation').value === 'space', $('atom-labels').checked),
+  viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels),
 );
 $('reset-view').onclick = guard(() => viewer.reset());
 $('viewer-png').onclick = guard(async () => {
@@ -1797,14 +1820,22 @@ $('orbital-jump').onclick = guard(() => {
   const id = m ? (m[1] === 'HOMO' ? molden.homo : molden.lumo) + Number(m[2] ?? 0) : Number(text);
   return selectOrbital(id);
 });
-$('show-dipole').onchange = guard(() => {
+async function showDipole() {
   const r = currentRun(),
     vec = r?.results?.dipoleComponents;
   if (!$('show-dipole').checked) return viewer.dipole(null);
   if (!vec || !molden) throw new Error('Load a result with dipole components.');
   const atoms = molden.geometry.atoms,
     center = ['x', 'y', 'z'].map((k) => atoms.reduce((s, a) => s + a[k], 0) / atoms.length);
-  return viewer.dipole(vec, center);
+  return viewer.dipole(vec, center, $('dipole-convention').value);
+}
+$('show-dipole').onchange = guard(showDipole);
+$('dipole-convention').onchange = guard(async () => {
+  session.dipoleConvention = $('dipole-convention').value;
+  const run = currentRun();
+  updateDipoleControl(run?.results, run, false);
+  if ($('show-dipole').checked) await showDipole();
+  scheduleSave();
 });
 $('show-homo').onclick = guard(() => selectOrbital(molden.homo));
 $('show-lumo').onclick = guard(() => selectOrbital(molden.lumo));

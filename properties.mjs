@@ -1,3 +1,4 @@
+import { ccTensor, ccQuadrupole, ccDipole, ccTwoPhoton } from './correlated.mjs';
 // Built-in Dalton functionals; no LibXC or external service is required.
 export const FUNCTIONALS = [
   ['LDA','LDA · SVWN5','Local density'],['SVWN3','SVWN3','Local density'],
@@ -6,6 +7,7 @@ export const FUNCTIONALS = [
   ['CAM-B3LYP','CAM-B3LYP','Range-separated'],
 ];
 export const PROPERTY_TASKS = {
+  dipoleMoment: {label:'Correlated dipole moment', module:'cc', methods:['CCSD']},
   nmrShielding: {label:'NMR shieldings', module:'properties', keyword:'.SHIELD', heading:'NMR shielding', unit:'ppm'},
   spinSpin: {label:'NMR spin–spin couplings', module:'properties', keyword:'.SPIN-SPIN', heading:'Spin–spin coupling', unit:'Hz'},
   magnetizability: {label:'Magnetizability', module:'properties', keyword:'.MAGNET', heading:'Magnetizability'},
@@ -19,7 +21,7 @@ export function propertyInput(task, settings) {
   const p=PROPERTY_TASKS[task];
   if(!p)return '';
   const frequency=Number(settings.responseFrequency??0).toPrecision(12);
-  if(p.module==='properties')return '**PROPERTIES\n'+p.keyword+'\n'+
+  if(p.module==='properties')return '**PROPERTIES\n'+(settings.method==='SOPPA'?'.SOPPA\n':'')+p.keyword+'\n'+
 
     (task==='opticalRotation'?'*ABALNR\n.FREQUENCIES\n1\n'+frequency+'\n':'');
   if(task==='twoPhoton')return '**RESPONSE\n*QUADRATIC\n.SINGLE RESIDUE\n.TWO-PHOTON\n.ROOTS\n'+settings.excitedStates+'\n';
@@ -28,9 +30,25 @@ export function propertyInput(task, settings) {
 
 const numeric='([-+]?\\d*\\.?\\d+(?:[dDeE][-+]?\\d+)?)';
 const value=s=>Number(s.replace(/[dD]/g,'e'));
-export function parsePropertyResults(text, task) {
+export function parsePropertyResults(text, task, method) {
   const spec=PROPERTY_TASKS[task];if(!spec)return null;
   const result={task,label:spec.label,rows:[],tensor:null};
+  if(method==='CCSD') {
+    if(['hyperpolarizability','secondHyperpolarizability'].includes(task)) {
+      result.rows=ccTensor(text,task==='hyperpolarizability'?3:4);
+      result.columns=[['component','Component'],['value','a.u.']];
+      result.note='CCSD response tensor in Dalton’s printed convention; equal incoming frequencies (SHG / THG).';
+    } else if(task==='quadrupole') { result.tensor=ccQuadrupole(text);result.note='Relaxed CCSD total molecular quadrupole tensor / a.u., in the input coordinate frame.';
+    } else if(task==='dipoleMoment') {
+      const dipole=ccDipole(text);if(dipole)result.rows=[{component:'Magnitude',value:dipole.debye}];
+      result.columns=[['component','Component'],['value','Debye']];result.note='Relaxed CCSD density, including the nuclear contribution.';
+    } else if(task==='twoPhoton') {
+      result.rows=ccTwoPhoton(text);
+      result.columns=[['state','State'],['energy','Excitation / eV'],['polarization','Polarization'],['strength','Strength / a.u.'],['rate','Dalton K (0 → f)']];
+      result.note='Equal photon energies. Dalton’s printed CC transition rate constants are retained; they are not labeled as GM cross sections.';
+    }
+    return result;
+  }
   const matrix=block=>[...block.matchAll(new RegExp(`^\\s*(?:[A-Za-z][\\w-]*\\s+)?(?:[xyz]|B[xyz]|E[xyz])\\s+${numeric}\\s+${numeric}\\s+${numeric}\\s*$`,'gm'))].slice(0,3).map(m=>m.slice(1).map(value));
   if(task==='nmrShielding') {
     const blocks=[...text.matchAll(/Chemical shielding for\s+(\S+)\s*:([\s\S]*?)(?=Chemical shielding for|Total CPU|$)/g)];

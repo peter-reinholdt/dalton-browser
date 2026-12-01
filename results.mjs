@@ -1,5 +1,6 @@
 import { parsePrintedResponse } from './excitations.mjs';
 import { parsePropertyResults } from './properties.mjs';
+import { ccTensor, ccDipole } from './correlated.mjs';
 import { BOHR, molecule, parseXYZ } from './molecules.mjs';
 export const number = (text) => Number(String(text).replace(/[dD]/g, 'e'));
 const N = '([-+]?\\d*\\.?\\d+(?:[dDeE][-+]?\\d+)?)';
@@ -36,7 +37,7 @@ export function parseOutput(text, settings = {}) {
   if (!method)
     method = ['CCSD', 'CASSCF', 'CI', 'MP2', 'DFT', 'HF'].find((m) => energies[m] != null);
   const energy = energies[method] ?? (method === 'SOPPA' ? energies.MP2 : null) ?? null;
-  const dipoleAu = last(text, `Total dipole moment \\(a\\.u\\.\\)\\s*=\\s*${N}`),
+  let dipoleAu = last(text, `Total dipole moment \\(a\\.u\\.\\)\\s*=\\s*${N}`),
     dipoleDebye = last(text, `Total dipole moment \\(Debye\\)\\s*=\\s*${N}`);
   const polarizability = Array.from({ length: 3 }, () => Array(3).fill(null)),
     axes = ['X', 'Y', 'Z'];
@@ -47,6 +48,8 @@ export function parseOutput(text, settings = {}) {
       j = axes.indexOf(m[2]);
     polarizability[i][j] = polarizability[j][i] = number(m[3]);
   }
+  if (method === 'CCSD' && settings.task === 'polarizability')
+    for (const row of ccTensor(text,2)) polarizability[axes.indexOf(row.component[0])][axes.indexOf(row.component[1])] = row.value;
   // C1 output includes all tensor components. Symmetry output may omit off-diagonals.
   const scf = [];
   let segment = [], inSCF = false;
@@ -85,8 +88,15 @@ export function parseOutput(text, settings = {}) {
     const m = dipoleBlock.match(new RegExp(`^\\s*${label}\\s+${N}\\s+${N}\\s+${N}\\s*$`, 'm'));
     return m ? m.slice(1).map(number) : null;
   };
-  const dipoleElectronic = vector('Electronic'), dipoleNuclear = vector('Nuclear');
-  const dipoleComponents = vector('Total') ?? (dipoleElectronic && dipoleNuclear ? dipoleElectronic.map((v,i)=>v+dipoleNuclear[i]) : null);
+  let dipoleElectronic = vector('Electronic'), dipoleNuclear = vector('Nuclear');
+  let dipoleComponents = vector('Total') ?? (dipoleElectronic && dipoleNuclear ? dipoleElectronic.map((v,i)=>v+dipoleNuclear[i]) : null);
+  const correlatedDipole = method === 'CCSD' ? ccDipole(text) : null;
+  if (correlatedDipole) {
+    dipoleComponents = correlatedDipole.vector; dipoleAu = Math.hypot(...dipoleComponents);
+    dipoleDebye = correlatedDipole.debye;
+    // The earlier electronic/nuclear table belongs to the HF reference.
+    dipoleElectronic = dipoleNuclear = null;
+  }
   if (dipoleComponents && dipoleAu != null && Math.abs(Math.hypot(...dipoleComponents)-dipoleAu)>5e-5)
     issues.push('The printed dipole magnitude and total components disagree. Inspect the dipole analysis in the output.');
   const optimizationConverged =
@@ -126,6 +136,7 @@ export function parseOutput(text, settings = {}) {
     dipoleElectronic,
     dipoleNuclear,
     dipoleComponentsUnit: 'a.u.',
+    dipoleModel: correlatedDipole ? 'CCSD' : method === 'CCSD' ? 'HF reference' : method,
     geometryGradients,
     polarizability: polarizability.some((row) => row.some((v) => v !== null))
       ? polarizability
@@ -135,8 +146,8 @@ export function parseOutput(text, settings = {}) {
     issues,
     optimizationConverged,
     intensities,
-    property: parsePropertyResults(text, settings.task),
-    response: ['CI','CASSCF'].includes(method) && settings.task === 'excitations' ? parsePrintedResponse(text, settings, energy) : null,
+    property: parsePropertyResults(text, settings.task, method),
+    response: ['CI','CASSCF','SOPPA','CCSD'].includes(method) && settings.task === 'excitations' ? parsePrintedResponse(text, settings, energy) : null,
     provenance: 'Parsed from DALTON.OUT',
   };
 }
@@ -164,6 +175,7 @@ export function parseMolden(text) {
       const p = line.trim().split(/\s+/);
       return {
         id: `result-${p[1]}`,
+        label: p[0],
         symbol: p[0].match(/^[A-Za-z]+/)?.[0],
         x: number(p[3]) * scale,
         y: number(p[4]) * scale,
@@ -301,6 +313,7 @@ export function parseMolden(text) {
   return {
     title,
     geometry: molecule(atoms, 'Result geometry'),
+    atomLabels: atoms.map(a=>a.label),
     shells,
     basisCount,
     flags,

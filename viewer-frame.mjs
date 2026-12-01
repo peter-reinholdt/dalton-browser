@@ -77,20 +77,24 @@ window.addEventListener('message', (event) => {
         load(data.text);
         break;
       case 'dipole': {
-        script('draw ID "daltonDipole" delete;');
+        script('draw ID "daltonDipole" delete;draw ID "daltonDipoleTail" delete;');
         if (data.vector) {
-          const display = dipoleDisplay(data.vector, data.origin);
+          const display = dipoleDisplay(data.vector, data.origin, data.convention ?? 'physical');
           if (display.visible) {
             script(
-              `draw ID "daltonDipole" arrow {${data.origin.join(' ')}} {${display.tip.join(' ')}} color [150,60,95] width 0.12;`,
+              `draw ID "daltonDipole" arrow {${data.origin.join(' ')}} {${display.tip.join(' ')}} color [150,60,95] width 0.12;` +
+              (display.tailBar ? `draw ID "daltonDipoleTail" line {${display.tailBar[0].join(' ')}} {${display.tailBar[1].join(' ')}} color [150,60,95] width 0.045;` : ''),
             );
           }
         }
         break;
       }
       case 'representation':
+        if (data.atomLabels && (!Array.isArray(data.atomLabels) || data.atomLabels.length > 10000 || data.atomLabels.some(s=>typeof s!=='string'||! /^[A-Za-z0-9_+-]{1,16}$/.test(s))))
+          throw new NativeError('Invalid atom labels.');
         script(
-          `select all;${data.space ? 'spacefill 100%;wireframe off;' : 'spacefill 23%;wireframe 0.12;'}${data.labels ? 'label %e%i;set labelOffset 6 6;color labels [35,49,61];font labels 14 SansSerif Bold;' : 'label off;'}`,
+          `select all;${data.space ? 'spacefill 100%;wireframe off;' : 'spacefill 23%;wireframe 0.12;'}${data.labels ? 'label %e%i;set labelOffset 6 6;color labels [35,49,61];font labels 14 SansSerif Bold;' : 'label off;'}` +
+          (data.labels && data.atomLabels ? data.atomLabels.map((s,i)=>`select atomno=${i+1};label ${JSON.stringify(s)};`).join('')+'select all;' : ''),
         );
         break;
       case 'orbital':

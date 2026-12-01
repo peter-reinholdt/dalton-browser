@@ -1,4 +1,5 @@
 import { FUNCTIONALS, PROPERTY_TASKS, propertyInput } from './properties.mjs';
+import { CCSD_TASKS, SOPPA_TASKS, ccResponseInput } from './correlated.mjs';
 export { FUNCTIONALS, PROPERTY_TASKS } from './properties.mjs';
 import { validateMolecule, toDaltonMolecule, fingerprint } from './molecules.mjs';
 export const METHODS = {
@@ -42,10 +43,12 @@ export const TASKS = {
 for (const method of Object.values(METHODS))
   if (method.tasks.includes('energy')) method.tasks.push('scan');
 for (const method of ['HF','DFT','CASSCF','CI']) {
-  METHODS[method].tasks.push(...Object.keys(PROPERTY_TASKS));
+  METHODS[method].tasks.push(...Object.keys(PROPERTY_TASKS).filter(task=>!PROPERTY_TASKS[task].methods || PROPERTY_TASKS[task].methods.includes(method)));
   if (['CASSCF','CI'].includes(method)) METHODS[method].tasks.push('polarizability','excitations');
 }
 METHODS.CI.tasks = METHODS.CI.tasks.filter(task => !['nmrShielding','magnetizability','opticalRotation'].includes(task));
+METHODS.CCSD.tasks.push(...CCSD_TASKS);
+METHODS.SOPPA.tasks.push(...SOPPA_TASKS);
 Object.assign(TASKS,Object.fromEntries(Object.entries(PROPERTY_TASKS).map(([key,p])=>[key,p.label])));
 export const DISPERSION_FUNCTIONALS = new Set(['B3LYP','PBE','PBE0','CAM-B3LYP','BP86','BLYP','B3PW91']);
 const nonlinearTasks = new Set(['hyperpolarizability','secondHyperpolarizability','twoPhoton']);
@@ -77,6 +80,7 @@ export const defaults = () => ({
   weights: '1',
   stateAverage: false,
   activeIndices: [],
+  orbitalGuess: 'HF',
   mode: 'guided',
 });
 function choose(n, k) {
@@ -172,6 +176,9 @@ export function validateCalculation(mol, s, prepared) {
     errors.push('Frozen-core count must leave correlated electrons.');
   let determinants = null;
   if (METHODS[s.method]?.multireference) {
+    if (!['HF','MP2'].includes(s.orbitalGuess ?? 'HF')) errors.push('Choose HF canonical or MP2 natural starting orbitals.');
+    if (s.orbitalGuess === 'MP2' && (!prepared?.orbitals || prepared.referenceMethod !== 'MP2' || prepared.fingerprint !== fingerprint(mol,s)))
+      errors.push('Prepare MP2 natural orbitals for this geometry and basis before running the active-space calculation.');
     if (s.stateAverage)
       errors.push(
         'State-averaged CASSCF is unavailable: this Dalton version parses .MCAVER but does not apply its weights in orbital optimization. Use state-specific CASSCF or CAS-CI roots.',
@@ -253,10 +260,11 @@ export function generateInput(mol, s, prepared) {
   if (check.errors.length) throw new Error(check.errors.join('\n'));
   const mr = METHODS[s.method].multireference,
     threshold = s.convergence === 'tight' ? '1.0D-10' : '1.0D-8';
+  const usePrepared = mr && prepared?.orbitals && (s.activeIndices.length || s.orbitalGuess === 'MP2');
   let dal =
     '**DALTON INPUT\n' +
     (s.multiplicity > 1 && !mr ? '.DIRECT\n' : '') +
-    {
+    (s.method === 'CCSD' ? '.RUN WAVE FUNCTIONS\n' : {
       energy: '.RUN WAVE FUNCTIONS\n',
       optimize: '.OPTIMIZE\n*OPTIMIZE\n.MAX IT\n' + s.maxSteps + '\n',
       frequencies: '.RUN PROPERTIES\n',
@@ -264,7 +272,9 @@ export function generateInput(mol, s, prepared) {
       excitations: '.RUN RESPONSE\n',
       excitedOptimize: '.OPTIMIZE\n*OPTIMIZE\n.MAX IT\n' + s.maxSteps + '\n',
       ...Object.fromEntries(Object.entries(PROPERTY_TASKS).map(([key,p]) => [key,p.module === 'properties' ? '.RUN PROPERTIES\n' : '.RUN RESPONSE\n'])),
-    }[s.task];
+    }[s.task]);
+  if (s.method === 'CCSD' && CCSD_TASKS.includes(s.task))
+    dal += '**INTEGRALS\n.DIPLEN\n' + (s.task === 'quadrupole' ? '.THETA\n' : '');
   if (s.task === 'excitedOptimize') dal += '.TRUSTR\n0.15\n';
   if (s.environment === 'water') {
     if (s.task === 'optimize')
@@ -278,7 +288,7 @@ export function generateInput(mol, s, prepared) {
     '**WAVE FUNCTIONS\n' +
     (s.method === 'DFT'
       ? `.DFT\n${s.functional}\n`
-      : mr && (s.activeIndices.length || s.multiplicity !== 1)
+      : mr && (usePrepared || s.multiplicity !== 1)
         ? ''
         : '.HF\n');
   if (s.method === 'MP2' || s.method === 'SOPPA') dal += '.MP2\n';
@@ -294,9 +304,12 @@ export function generateInput(mol, s, prepared) {
         (s.stateAverage
           ? `.MCAVER\n${roots.length}\n${roots.join(' ')}\n${weights.map((w) => w.toPrecision(14)).join(' ')}\n`
           : `.STATE\n${roots[0]}\n`);
-    if (s.activeIndices.length && prepared) {
-      const permutation = orbitalPermutation(s, prepared.orbitalCount);
-      dal += `*ORBITAL INPUT\n.MOSTART\n FORM18\n.REORDER\n${permutation.length}\n${permutation.map((old, i) => `${i + 1} ${old}`).join(' ')}\n`;
+    if (usePrepared) {
+      dal += '*ORBITAL INPUT\n.MOSTART\n FORM18\n';
+      if(s.activeIndices.length) {
+        const permutation = orbitalPermutation(s, prepared.orbitalCount);
+        dal += `.REORDER\n${permutation.length}\n${permutation.map((old, i) => `${i + 1} ${old}`).join(' ')}\n`;
+      }
     }
   }
   if (s.method === 'DFT' && s.dispersion !== 'none')
@@ -306,15 +319,15 @@ export function generateInput(mol, s, prepared) {
   if (s.multiplicity > 1 && !mr)
     dal += `.DOUBLY OCCUPIED\n${(check.electrons - s.multiplicity + 1) / 2}\n.SINGLY OCCUPIED\n${s.multiplicity - 1}\n`;
   if (s.method === 'CCSD')
-    dal += `*CC INPUT\n.CCSD\n.THRENR\n${threshold}\n.FREEZE\n${s.frozenCore} 0\n`;
+    dal += `*CC INPUT\n.CCSD\n.THRENR\n${threshold}\n.THRLEQ\n1.0D-9\n.FREEZE\n${s.frozenCore} 0\n`;
   if (s.method === 'MP2' && s.frozenCore) dal += `*MP2 INPUT\n.MP2 FROZEN\n${s.frozenCore}\n`;
-  if (s.method === 'HF') dal += '*ORBITAL INPUT\n.PUNCHOUTPUTORBITALS\n';
+  if (['HF','MP2'].includes(s.method)) dal += '*ORBITAL INPUT\n.PUNCHOUTPUTORBITALS\n';
   if (s.task === 'frequencies') dal += '**PROPERTIES\n.VIBANA\n';
-  if (s.task === 'polarizability')
+  if (s.task === 'polarizability' && s.method !== 'CCSD')
     dal += '**RESPONSE\n' + (s.method === 'SOPPA' ? '.SOPPA\n' : '') + '*LINEAR\n.DIPLEN\n';
-  if (['excitations', 'excitedOptimize'].includes(s.task))
-    dal += `**RESPONSE\n${s.method === 'HF' ? '.CIS\n' : s.method === 'DFT' ? '.TDA\n' : ''}*LINEAR\n.SINGLE RESIDUE\n.DIPLEN\n.ROOTS\n${s.excitedStates}\n.THCPP\n1.0D-8\n`;
-  dal += propertyInput(s.task, s);
+  if (['excitations', 'excitedOptimize'].includes(s.task) && s.method !== 'CCSD')
+    dal += `**RESPONSE\n${s.method === 'HF' ? '.CIS\n' : s.method === 'DFT' ? '.TDA\n' : s.method === 'SOPPA' ? '.SOPPA\n' : ''}*LINEAR\n.SINGLE RESIDUE\n.DIPLEN\n.ROOTS\n${s.excitedStates}\n.THCPP\n1.0D-8\n`;
+  dal += s.method === 'CCSD' ? ccResponseInput(s) : propertyInput(s.task, s);
   const numerical =
     s.task === 'excitedOptimize' ||
     (s.task === 'optimize' && s.method === 'DFT' && s.multiplicity > 1);
@@ -337,7 +350,7 @@ export function generateInput(mol, s, prepared) {
     dal:
       dal +
       '**END OF DALTON INPUT\n' +
-      (s.activeIndices.length && prepared?.orbitals ? prepared.orbitals + '\n' : ''),
+      (usePrepared ? prepared.orbitals + '\n' : ''),
     mol: toDaltonMolecule(mol, s),
   };
 }
@@ -348,9 +361,10 @@ export function settingsFromInput(dal, mol) {
   const has=keyword=>new RegExp('^\\s*\\.'+keyword+'(?:\\s|$)','im').test(dal);
   const method=has('CI')?'CI':has('MCSCF')?'CASSCF':has('CCSD')?'CCSD':has('SOPPA')?'SOPPA':has('DFT')?'DFT':has('MP2')?'MP2':has('HF')?'HF':undefined;
   let task=Object.entries(PROPERTY_TASKS).find(([,p])=>p.keyword&&has(p.keyword.slice(1)))?.[0];
+  if(method==='CCSD')task=/^\s*\*CCTPA/im.test(dal)?'twoPhoton':/^\s*\*CCCR/im.test(dal)?'secondHyperpolarizability':/^\s*\*CCQR/im.test(dal)?'hyperpolarizability':/^\s*\*CCLR\s*$/im.test(dal)?'polarizability':/^\s*\*CCEXCI/im.test(dal)?'excitations':has('QUADRU')?'quadrupole':has('DIPMOM')?'dipoleMoment':task;
   task ??= has('TWO-PHOTON')?'twoPhoton':/^\s*\*CUBIC/im.test(dal)?'secondHyperpolarizability':/^\s*\*QUADRATIC/im.test(dal)?'hyperpolarizability':has('VIBANA')?'frequencies':has('OPTIMIZE')?'optimize':has('SINGLE RESIDUE')?'excitations':has('RUN RESPONSE')?'polarizability':'energy';
   const count=keyword=>{const m=dal.match(new RegExp('^\\s*\\.'+keyword+'[^\\n]*\\n\\s*([0-9 ]+)','im'));return m?m[1].trim().split(/\s+/).map(Number).reduce((a,b)=>a+b,0):undefined;};
   return {mode:'expert',method,task,basis:/^BASIS\s*\n([^\n]+)/i.exec(mol)?.[1].trim(),
     functional:/^\s*\.DFT\s*\n\s*([^\n]+)/im.exec(dal)?.[1].trim(),
-    inactive:count('INACTIVE'),activeOrbitals:count('CAS SPACE'),excitedStates:count('ROOTS')};
+    inactive:count('INACTIVE'),activeOrbitals:count('CAS SPACE'),excitedStates:count(method==='CCSD'?'NCCEXCI':'ROOTS')};
 }

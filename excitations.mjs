@@ -89,6 +89,17 @@ export function experimentalCSV(text, unit = 'nm') {
 // interpret its CI/orbital response vectors as SCF occupied→virtual amplitudes.
 export function parsePrintedResponse(text, settings, groundEnergy) {
   const states=[];
+  if(settings.method==='CCSD') {
+    const summary=text.split('SUMMARY OF COUPLED CLUSTER CALCULATION').at(-1);
+    const energies=summary.split(/CCSD\s+Excitation energies/).at(-1).split('Total energies in Hartree:')[0];
+    const strengths=summary.split(/CCSD\s+Length\s+Gauge Oscillator Strength/).at(-1);
+    for(const m of energies.matchAll(/^\s*\|\s*(\^\d+\S+)\s*\|\s*(\d+)\s*\|\s*([-+\d.DEde]+)\s*\|/gm)){
+      const excitationEnergy=Number(m[3].replace(/[dD]/g,'e'));
+      const f=[...strengths.matchAll(/^\s*\|\s*(\^\d+\S+)\s*\|\s*(\d+)\s*\|\s*([-+\d.DEde]+)\s*\|\s*([-+\d.DEde]+)\s*\|/gm)].find(s=>s[1]===m[1]&&s[2]===m[2]);
+      if(!(excitationEnergy>0)||!f)continue;
+      states.push({root:Number(m[2]),symmetry:m[1],energy:excitationEnergy,excitationEnergy,ev:excitationEnergy*EV,nm:HC/(excitationEnergy*EV),oscillatorStrength:Number(f[4].replace(/[dD]/g,'e')),transitions:[],amplitudes:[]});
+    }
+  }
   for(const m of text.matchAll(/@\s*Excited state no:\s*(\d+) in symmetry\s*(\d+)([\s\S]*?)(?=@\s*Excited state no:|Total CPU|$)/g)) {
     const energy=m[3].match(/@\s*Excitation energy\s*:\s*([-+\d.DEde]+)\s+au/);
     const strength=m[3].match(/@\s*Total oscillator strength \(LENGTH\)\s*:\s*([-+\d.DEde]+)/);
@@ -99,6 +110,6 @@ export function parsePrintedResponse(text, settings, groundEnergy) {
       ev:excitationEnergy*EV,nm:HC/(excitationEnergy*EV),oscillatorStrength:Number(strength[1].replace(/[dD]/g,'e')),
       transitions:[],amplitudes:[]});
   }
-  return states.length?{model:settings.method==='CI'?'CAS-CI response':'MCSCF response',groundEnergy,states,
+  return states.length?{model:settings.method==='CI'?'CAS-CI response':settings.method==='CASSCF'?'MCSCF response':settings.method+' response',groundEnergy,states,
     requested:settings.excitedStates,amplitudesAvailable:false,source:'DALTON.OUT'}:null;
 }

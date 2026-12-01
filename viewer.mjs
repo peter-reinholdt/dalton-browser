@@ -138,11 +138,11 @@ export class MolecularViewer {
     }
     this.cubePending.clear();
   }
-  dipole(vector, origin) {
-    return this.call('dipole', { vector, origin });
+  dipole(vector, origin, convention = 'physical') {
+    return this.call('dipole', { vector, origin, convention });
   }
-  representation(space = false, labels = false) {
-    return this.call('representation', { space, labels });
+  representation(space = false, labels = false, atomLabels = null) {
+    return this.call('representation', { space, labels, atomLabels });
   }
   async showOrbital(index, cutoff = 0.04, opacity = 0.8, quality = 'fine') {
     if (!this.molden || !Number.isInteger(index) || index < 1)

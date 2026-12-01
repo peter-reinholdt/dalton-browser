@@ -96,6 +96,7 @@ export function parseDaltonMolecule(text, name = 'Imported Dalton molecule') {
 }
 export function toDaltonMolecule(mol, settings) {
   const groups = new Map();
+  const labels = new Map(mol.atoms.map((atom,i)=>[atom,`${atom.symbol}${i+1}`]));
   for (const atom of mol.atoms) {
     if (!groups.has(atom.symbol)) groups.set(atom.symbol, []);
     groups.get(atom.symbol).push(atom);
@@ -105,7 +106,7 @@ export function toDaltonMolecule(mol, settings) {
     [...groups]
       .map(
         ([symbol, atoms]) =>
-          `Charge=${atomicNumber(symbol)}.0 Atoms=${atoms.length}\n${atoms.map((a, i) => `${symbol}${i + 1} ${a.x.toFixed(10)} ${a.y.toFixed(10)} ${a.z.toFixed(10)}`).join('\n')}\n`,
+          `Charge=${atomicNumber(symbol)}.0 Atoms=${atoms.length}\n${atoms.map(a => `${labels.get(a)} ${a.x.toFixed(10)} ${a.y.toFixed(10)} ${a.z.toFixed(10)}`).join('\n')}\n`,
       )
       .join('')
   );
@@ -115,6 +116,8 @@ export function validateMolecule(mol, charge = 0, multiplicity = 1) {
     warnings = [];
   if (!mol?.atoms?.length) errors.push('Add a molecule first.');
   const atoms = mol?.atoms ?? [];
+  if(atoms.some((a,i)=>`${a.symbol}${i+1}`.length>4))
+    errors.push('Dalton MOL labels allow four characters. The global atom number is too large for this element label.');
   if (atoms.some((a) => atomicNumber(a.symbol) < 1 || ![a.x, a.y, a.z].every(Number.isFinite)))
     errors.push('Every atom needs an element and three finite coordinates.');
   if (!Number.isInteger(charge)) errors.push('Charge must be an integer.');
