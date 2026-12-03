@@ -11,7 +11,7 @@ export function ccResponseInput(settings) {
   if (task === 'excitations') return roots + '*CCLRSD\n.DIPOLE\n';
   if (task === 'twoPhoton') return roots + '*CCTPA\n.DIPLEN\n.HALFFR\n.SELEXC\n' +
     Array.from({ length: settings.excitedStates }, (_, i) => `1 ${i + 1} 0.0\n`).join('');
-  if (task === 'polarizability') return `*CCLR\n.DIPOLE\n.FREQUENCIES\n1\n${frequency}\n`;
+  if (task === 'polarizability') return '*CCLR\n.DIPOLE\n.FREQUENCIES\n1\n0.0\n';
   if (task === 'hyperpolarizability') return `*CCQR\n.DIPOLE\n.SHGFRE\n1\n${frequency}\n`;
   if (task === 'secondHyperpolarizability') return `*CCCR\n.DIPOLE\n.THGFRE\n1\n${frequency}\n`;
   if (task === 'quadrupole') return '*CCFOP\n.QUADRU\n';

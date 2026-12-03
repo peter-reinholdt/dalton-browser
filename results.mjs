@@ -345,6 +345,8 @@ export function phaseFromOutput(text) {
   return matches.at(-1)?.[0]?.replace(/\s+/g, ' ').slice(0, 100) ?? null;
 }
 export function compatibleRuns(a, b) {
+  const state = run => run.settings?.task === 'excitedOptimize' ? `excited:${run.settings.targetState}` : 'ground';
+  if (state(a) !== state(b)) return false;
   if (a.settings?.mode === 'expert' || b.settings?.mode === 'expert') return false;
   if (
     a.status !== 'completed' ||

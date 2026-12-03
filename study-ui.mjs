@@ -160,6 +160,7 @@ export function studyWorkspace(ctx) {
     if (running) throw new Error('Finish or pause the current study first.');
     if (p().calculation.mode === 'expert') throw new Error('Change a calculation setting to regenerate input before starting a scan.');
     const opts = options();
+    if(opts.scanMode!=='rigid'&&p().calculation.cartesian)throw new Error('Relaxed scans use internal-coordinate constraints. Turn off Cartesian optimization for this scan.');
     if (opts.coordinate.length !== coordinateCount) throw new Error(`Select ${coordinateCount} distinct atoms for this coordinate scan.`);
     let mol = p().molecule;
     if (opts.sourceRunId) {

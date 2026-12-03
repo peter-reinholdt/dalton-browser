@@ -5,8 +5,8 @@ export function excitationResults(run, ctx) {
   const { element: el, $, escape: e, download, save, guard, showOrbital } = ctx,
     d = run.results?.response;
   if (!d?.states.length) return;
-  let unit = 'eV',
-    fwhm = 0.2;
+  const options=run.uvOptions??={unit:'eV',fwhm:.2};
+  let {unit,fwhm}=options;
   el.insertAdjacentHTML(
     'beforeend',
     `<h2>${e(d.model)} electronic excitations</h2><p class="hint">Vertical singlet excitations · ${d.states.length} of ${d.requested ?? d.states.length} requested states converged. ${d.amplitudesAvailable === false ? 'Energies and oscillator strengths are read from Dalton’s response tables.' : "Transition weights are normalized X² − Y² contributions from this calculation's reference orbitals."}</p><div class="form-grid"><label class="field">Spectrum axis<select id="uv-unit"><option>eV</option><option>nm</option></select></label><label class="field">Gaussian FWHM / eV<input id="uv-width" type="number" value="0.2" min="0.01" max="2" step="0.01"></label></div><div id="uv-plot"></div><div class="row wrap"><button id="uv-csv" class="outline">Download excitations CSV</button><button id="uv-curve" class="outline">Download spectrum CSV</button></div><details><summary>Overlay an experimental spectrum</summary><p class="hint">CSV: two columns, wavelength or energy followed by intensity. Header optional. Both curves are scaled to their own maximum for comparison.</p><label class="field">Experimental x units<select id="experimental-unit"><option>nm</option><option>eV</option></select></label><input id="experimental-file" type="file" accept=".csv,.txt"><button id="clear-experimental" class="text-button">Clear overlay</button></details><table><thead><tr><th>State</th><th>eV</th><th>nm</th><th>Oscillator strength</th><th>Dominant contributions</th></tr></thead><tbody>${d.states
@@ -46,12 +46,19 @@ export function excitationResults(run, ctx) {
       yLabel: `relative intensity · Gaussian FWHM ${fwhm} eV`,
     });
   }
+  $('uv-unit').value=unit;$('uv-width').value=fwhm;
+  $('uv-curve').insertAdjacentHTML('afterend','<button id="uv-svg" class="outline">Download spectrum SVG</button>');
+  $('uv-svg').onclick=()=>download('uv-spectrum.svg',new XMLSerializer().serializeToString($('uv-plot').querySelector('svg')),'image/svg+xml');
   $('uv-unit').onchange = guard(() => {
     unit = $('uv-unit').value;
+    options.unit=unit;save();
     render();
   });
   $('uv-width').onchange = guard(() => {
-    fwhm = Number($('uv-width').value);
+    const next=Number($('uv-width').value);
+    uvSpectrum(d.states,{unit,fwhm:next});
+    fwhm = next;
+    options.fwhm=fwhm;save();
     render();
   });
   $('experimental-file').onchange = guard(async () => {

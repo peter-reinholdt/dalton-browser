@@ -138,9 +138,10 @@ export class MolecularViewer {
     }
     this.cubePending.clear();
   }
-  dipole(vector, origin, convention = 'physical') {
-    return this.call('dipole', { vector, origin, convention });
+  dipole(vector, origin) {
+    return this.call('dipole', { vector, origin });
   }
+  highlight(indices) { return this.call('highlight',{indices}); }
   representation(space = false, labels = false, atomLabels = null) {
     return this.call('representation', { space, labels, atomLabels });
   }

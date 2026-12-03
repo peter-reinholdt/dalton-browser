@@ -46,6 +46,11 @@ import { coordinate, resultGeometry } from './geometry.mjs';
 import { studyWorkspace } from './study-ui.mjs';
 import { parseResponse, EV, HC } from './excitations.mjs';
 import { excitationResults } from './excitation-ui.mjs';
+import { thermoResults } from './thermochemistry-ui.mjs';
+import { diagnoseRun, liveConvergence, geometryProgress } from './diagnostics.mjs';
+import { rememberGeometry, rememberOptimizedGeometry, recoverGeometries, geometryDescription } from './project-geometries.mjs';
+import { spectroscopyResults } from './spectroscopy-ui.mjs';
+import { initializeLayout } from './layout.mjs';
 const $ = (id) => document.getElementById(id),
   enc = new TextEncoder(),
   dec = new TextDecoder(),
@@ -190,6 +195,7 @@ function messages(id, errors = [], warnings = []) {
   ].join('');
 }
 function setStage(next) {
+  $('new-geometry-calculation').hidden=true;
   stopAnimation();
   if (next === 'studies') next = 'calculation';
   stage = next;
@@ -222,12 +228,40 @@ function renderProjects() {
   sel.replaceChildren(...session.projects.map((project) => new Option(project.name, project.id)));
   sel.value = p().id;
 }
+function renderProjectMolecules() {
+  recoverGeometries(p());
+  const list=$('project-molecules');list.replaceChildren();
+  for(const entry of [...p().geometries,...p().structures.map(g=>({...g,kind:'saved'}))]){
+    const button=document.createElement('button');button.className='project-geometry';button.dataset.geometryId=entry.id;
+    const title=document.createElement('span'),detail=document.createElement('small');
+    title.textContent=entry.name;
+    const counts=new Map();for(const atom of entry.molecule.atoms)counts.set(atom.symbol,(counts.get(atom.symbol)??0)+1);
+    const symbols=[...counts.keys()].sort((a,b)=>{
+      const rank=s=>counts.has('C')?(s==='C'?0:s==='H'?1:2):0;
+      return rank(a)-rank(b)||a.localeCompare(b);
+    });
+    const formula=symbols.map(symbol=>symbol+(counts.get(symbol)>1?counts.get(symbol):'')).join('');
+    if(entry.name==='Molecule from SMILES')title.textContent=formula;
+    detail.textContent=geometryDescription(entry)+(title.textContent===formula?'':' · '+formula);
+    button.append(title,detail);button.disabled=busy||studyRunning;
+    button.onclick=guard(()=>{
+      if(busy||studyRunning)throw Error('Wait for the running calculation first.');
+      moleculeChanged(clone(entry.molecule));
+      if(entry.settings){p().calculation.charge=entry.settings.charge??0;p().calculation.multiplicity=entry.settings.multiplicity??1;}
+      p().calculation.task='energy';setStage('calculation');scheduleSave();
+      notice(geometryDescription(entry)+' loaded for a new calculation.');
+    });
+    list.append(button);
+  }
+}
 function renderHistory() {
+  renderProjectMolecules();
   const nav = $('runs');
   nav.replaceChildren();
   for (const r of [...p().runs].reverse()) {
     if (r.purpose === 'coordinate' && r.status === 'completed') continue;
     const b = document.createElement('button');
+    b.dataset.runId=r.id;
     b.classList.toggle('active', r.id === p().activeRun);
     const title = document.createElement('span');
     title.textContent = r.name;
@@ -246,7 +280,6 @@ function renderHistory() {
   renderFiles();
 }
 function renderAll() {
-  $('dipole-convention').value = ['chemistry','physical'].includes(session.dipoleConvention) ? session.dipoleConvention : 'chemistry';
   renderProjects();
   renderHistory();
   renderMolecule();
@@ -258,6 +291,8 @@ function moleculeChanged(next) {
   studiesUI?.clearPreview();
   stopAnimation();
   const project = p();
+  if(!project.geometries?.length)rememberGeometry(project,project.molecule,{settings:project.calculation});
+  if(next.source==='generated'||next.source==='imported')rememberGeometry(project,next,{kind:next.source,settings:project.calculation});
   project.calculation.mode = 'guided';
   project.undo.push(clone(project.molecule));
   project.undo = project.undo.slice(-10);
@@ -271,6 +306,7 @@ function moleculeChanged(next) {
   molden = null;
   selectedOrbital = null;
   $('download-cube').disabled = true;
+  renderProjectMolecules();
   renderMolecule();
   renderCalculation();
   studiesUI.render();
@@ -393,6 +429,7 @@ function renderCalculation() {
   $('excitation-fields').hidden = !['excitations', 'excitedOptimize', 'twoPhoton'].includes(s.task);
   $('target-state-field').hidden = s.task !== 'excitedOptimize';
   $('response-frequency-field').hidden = !['opticalRotation','hyperpolarizability','secondHyperpolarizability'].includes(s.task);
+  $('raman-wavelength-field').hidden=s.task!=='raman';
   $('response-frequency-hint').textContent = s.responseFrequency > 0 ? `${(s.responseFrequency*EV).toFixed(4)} eV · ${(HC/(s.responseFrequency*EV)).toFixed(1)} nm` : 'Static field';
   $('property-note').textContent = PROPERTY_TASKS[s.task] ? 'Property tensors are reported in Dalton’s result coordinate frame. Inspect the full output above for conventions and individual contributions.' : '';
   $('cas-panel').hidden = !METHODS[s.method].multireference;
@@ -401,7 +438,7 @@ function renderCalculation() {
   $('average-field').title =
     'This Dalton version parses .MCAVER but does not implement weighted orbital optimization.';
   $('weights-field').hidden = !s.stateAverage;
-  $('steps-field').hidden = !['optimize', 'excitedOptimize', 'scan'].includes(s.task);
+  $('steps-field').hidden = !['optimize', 'optimizeFrequencies', 'excitedOptimize', 'scan'].includes(s.task);
   $('frozen-field').hidden = !['MP2', 'CCSD'].includes(s.method);
   $('capability-note').textContent = s.method === 'CCSD'
     ? 'CCSD properties use the native coupled-cluster response driver, which requires one process in this Dalton version.'
@@ -521,20 +558,17 @@ function renderActiveOrbitals() {
 }
 function updateDipoleControl(results = null, run = null, reset = true) {
   const vector = results?.dipoleComponents;
-  const convention = $('dipole-convention').value;
+  const convention = 'chemistry';
   if (reset) $('show-dipole').checked = false;
   $('show-dipole').disabled = !vector;
-  $('dipole-convention').hidden = !vector;
-  $('dipole-convention').disabled = !vector || !!dipoleNeedsRerun(run);
   $('dipole-display-note').hidden = !vector;
-  $('dipole-label').textContent = convention === 'chemistry' ? 'Chemistry dipole arrow' : 'Physical dipole vector μ';
+  $('dipole-label').textContent = 'Dipole moment';
+  $('dipole-value').textContent='';
   if (vector) {
     const display = dipoleDisplay(vector, [0,0,0], convention);
-    $('dipole-label').textContent += ` · ${(results.dipoleDebye ?? display.magnitudeDebye).toFixed(5)} D`;
+    $('dipole-value').textContent = `${(results.dipoleDebye ?? display.magnitudeDebye).toFixed(5)} D`;
     $('dipole-display-note').textContent = display.visible
-      ? (convention === 'chemistry'
-          ? 'Chemistry arrow: δ+ → δ−, with a crossbar at δ+. Reported components use physical μ (− → +). '
-          : 'Physical μ: negative → positive. ') + 'Length: 1 Å per Debye, capped at 3 Å.'
+      ? 'Arrow: δ+ → δ−, with a crossbar at δ+. Length: 1 Å per Debye, capped at 3 Å.'
       : `Below ${DIPOLE_ARROW_MIN_DEBYE} D: no arrow is drawn. The calculated value is retained.`;
     if (dipoleNeedsRerun(run)) {
       $('show-dipole').disabled = true;
@@ -693,6 +727,7 @@ function stopAnimation() {
   viewer.stop().catch(() => {});
 }
 function animateMode(run, index) {
+  ++viewerVersion;
   stopAnimation();
   const data = getMolden(run),
     base = data.vibrationGeometry ?? data.geometry,
@@ -736,6 +771,7 @@ function outputArtifact(run) {
   return artifact(run, 'DALTON.OUT') ?? artifact(run, 'DALTON.OUTPUT-TAIL.txt');
 }
 function renderResults() {
+  $('new-geometry-calculation').hidden=true;
   const run = currentRun(),
     el = $('results-content');
   if (!run) {
@@ -757,10 +793,24 @@ function renderResults() {
     const raw=dec.decode(outputArtifact(run).data);
     term.reset();
     log((raw.length>2*1024**2 ? 'Showing the last 2 MiB; download the complete output.\n' : '')+raw.slice(-2*1024**2));
+    const progress=geometryProgress();if(!run.geometrySteps)progress.append(raw+'\n');
+    renderLiveProgress(raw,run.geometrySteps??progress.rows);
     $('terminal-drawer').open = true;
     fit();
   }
   const isMR = METHODS[s.method]?.multireference;
+  if(r.optimizationConverged&&data&&['optimize','optimizeFrequencies','excitedOptimize'].includes(s.task)){
+    $('new-geometry-calculation').hidden=false;
+    $('new-geometry-calculation').disabled=busy||studyRunning;
+    $('new-geometry-calculation').onclick=guard(()=>{
+      if(busy||studyRunning)throw Error('Wait for the running calculation first.');
+      const next=clone(data.geometry);next.name=run.molecule?.name??'Optimized molecule';next.source='optimized';
+      moleculeChanged(next);
+      p().calculation={...defaults(),...clone(s),task:'energy',mode:'guided',activeIndices:[]};
+      p().prepared=null;setStage('calculation');scheduleSave();
+      notice('Optimized geometry loaded. Choose the next calculation.');
+    });
+  }
   $('results-title').textContent = run.name;
   el.innerHTML = `<p class="intro">${escape(run.status)} · ${escape(run.created ? new Date(run.created).toLocaleString() : '')}<br>${escape(r.method ?? s.method ?? 'Expert input')} ${escape(s.method === 'DFT' ? s.functional : '')} / ${escape(s.basis ?? 'See input')} · ${((run.elapsedMs ?? 0) / 1000).toFixed(2)} s · ${run.execution?.effectiveProcesses ?? 1} ${(run.execution?.effectiveProcesses ?? 1) > 1 ? 'MPI processes' : 'process'}</p>${run.failure ? `<p class="error">${escape(run.failure)}</p>` : ''}${s.environment === 'water' ? `<p class="hint">PCM water · atomic-sphere cavity${s.task === 'optimize' ? ` · Force norm criterion ${s.pcmPrecision === 'strict' ? '1e-4' : '1e-3'} a.u.` : ''}</p>` : ''}${(r.issues ?? []).map((t) => `<p class="warning">${escape(t)}</p>`).join('')}${run.omitted?.length ? `<p class="warning">Artifacts omitted because of export limits: ${run.omitted.map((f) => escape(f.name)).join(', ')}.</p>` : ''}<div class="metric-grid"><div class="metric"><small>${s.task === 'excitedOptimize' ? 'Excited-state total' : escape(s.method === 'SOPPA' ? 'MP2 reference' : r.method ?? s.method ?? '')} energy / Eh</small><b>${r.energy == null ? 'Unavailable' : r.energy.toFixed(10)}</b></div><div class="metric"><small>Total molecular dipole${s.method === 'CCSD' && r.dipoleModel !== 'CCSD' ? ' (HF reference)' : ['excitations', 'excitedOptimize'].includes(s.task) ? ' (ground-state reference)' : ''} / Debye</small><b>${r.dipoleDebye == null ? 'Unavailable' : r.dipoleDebye.toFixed(5)}</b></div></div><div class="result-actions"><button id="clone-run" class="outline">Edit & rerun</button><button id="raw-output" class="outline" ${!outputArtifact(run) ? 'disabled' : ''}>Download output${artifact(run, 'DALTON.OUT') ? '' : ' tail'}</button><button id="run-inputs" class="outline">Download inputs</button><button id="export-results" class="outline">Results CSV</button><button id="delete-run" class="text-button">Delete run</button></div>`;
   if (run.execution?.ranks?.length) {
@@ -815,6 +865,22 @@ function renderResults() {
       `<h2>Static polarizability / a.u.</h2><p class="hint">Tensor in Dalton's result coordinate frame. Blank components were not reported.</p><table><thead><tr><th></th><th>x</th><th>y</th><th>z</th></tr></thead><tbody>${r.polarizability.map((row, i) => `<tr><th>${'xyz'[i]}</th>${row.map((v) => `<td>${v == null ? '—' : v.toFixed(6)}</td>`).join('')}</tr>`).join('')}</tbody></table>`,
     );
   el.insertAdjacentHTML('beforeend', propertyResultHTML(r.property, escape));
+  thermoResults(run,data,{element:el,$,escape,save,download});
+  spectroscopyResults(run,data,{element:el,$,escape,save,download,guard,animate:index=>animateMode(run,index),highlight:async labels=>{await showMolden(run);await viewer.highlight(labels.map(label=>data?.atomLabels.indexOf(label)).filter(i=>i>=0));}});
+  const diagnostics=diagnoseRun(outputArtifact(run)?dec.decode(outputArtifact(run).data):'',run);
+  if(diagnostics.length) {
+    el.insertAdjacentHTML('beforeend',`<section class="card"><h2>Calculation diagnostics & recovery</h2>${diagnostics.map(d=>`<div class="warning"><strong>${escape(d.title)}</strong><p>${escape(d.detail)}</p>${d.action&&run.settings?.mode!=='expert'?`<button class="outline" data-recover="${d.action}">${{memory:'Retry with more memory',cartesian:'Retry in Cartesian coordinates',scf:'Retry with 200 SCF iterations',continue:'Continue from last geometry',retry:'Retry calculation'}[d.action]}</button>`:''}</div>`).join('')}</section>`);
+    for(const button of el.querySelectorAll('[data-recover]'))button.onclick=guard(async()=>{
+      if(busy||studyRunning)throw Error('Finish the running calculation first.');
+      const settings={...defaults(),...run.settings,mode:'guided'},action=button.dataset.recover;
+      if(action==='memory') {const options=[...$('memory').options].map(o=>Number(o.value)),words=options.find(n=>n>(run.execution?.workspaceWords??16000000));if(!words)throw Error('Already at this build’s work-memory limit. Reduce the basis or MPI process count.');$('memory').value=String(words);session.memory=String(words);}
+      if(action==='scf'){settings.scfMaxIterations=200;settings.robustSCF=true;}
+      if(action==='cartesian')settings.cartesian=true;
+      if(action==='continue')settings.maxSteps=Math.min(200,Math.max(100,settings.maxSteps));
+      const geometry=['optimize','optimizeFrequencies','excitedOptimize'].includes(settings.task)&&data?.trajectory?.length?data.trajectory.at(-1):run.molecule;
+      await runCalculation('recovery',{molecule:clone(geometry),settings,name:run.name+' · recovery',recoveryOf:run.id,processes:run.execution?.effectiveProcesses??1});
+    });
+  }
   if ($('property-csv')) $('property-csv').onclick = () => {
     const property=r.property, rows=[['Property',property.label]];
     if(property.columns) rows.push(property.columns.map(([,label])=>label),...property.rows.map(row=>property.columns.map(([key])=>row[key])));
@@ -985,6 +1051,7 @@ function downloadInputs(input) {
   );
 }
 function setBusy(value) {
+  $('new-geometry-calculation').disabled=value||studyRunning;
   busy = value;
   if (value) $('status').textContent = 'Checking inputs…';
   for (const id of [
@@ -1027,7 +1094,16 @@ function renderExecution() {
   $('mpi-memory').textContent = count > 1 ? `Estimated group memory: ${(total / 1024 ** 3).toFixed(2)} GiB, plus scratch and visualizations. Each process has its own work memory.${count > (navigator.hardwareConcurrency ?? 1) ? ' More processes than reported logical processors may slow the calculation.' : ''}` : '';
   return executionError;
 }
+function renderLiveProgress(text,geometryRows) {
+  const rows=liveConvergence(text);
+  if(!rows.length&&!geometryRows.length){$('live-diagnostics').hidden=true;$('live-diagnostics').replaceChildren();return;}
+  $('live-diagnostics').hidden=false;
+  $('live-diagnostics').innerHTML=(geometryRows.length?`<section id="live-geometry-chart"><h3>Geometry optimization</h3>${linePlot(geometryRows.map(r=>r.energy),'Geometry-step energy / Eh')}<p class="hint">${geometryRows.length} geometry steps · latest energy ${geometryRows.at(-1).energy.toFixed(10)} Eh</p></section>`:'')+
+    (rows.length?`<section id="live-scf-chart"><p class="hint">SCF iteration ${rows.at(-1).iteration} · error ${rows.at(-1).error.toExponential(3)}</p>${linePlot(rows.map(r=>r.energy),'Live SCF energy / Eh')}</section>`:'');
+}
 function finish() {
+  if(liveRun?.geometrySteps?.length)renderLiveProgress(liveOutputTail,liveRun.geometrySteps);
+  else $('live-diagnostics').hidden=true;
   startupController = null;
   clearInterval(clockTimer);
   worker?.terminate();
@@ -1036,7 +1112,7 @@ function finish() {
   setBusy(false);
 }
 async function runCalculation(purpose = 'calculation', override = {}) {
-  if (busy || (studyRunning && !override.studyId))
+  if (busy || (studyRunning && !override.studyId && !override.workflowId))
     throw new Error('A calculation or study is already running.');
   if (purpose === 'calculation' && !override.settings && p().calculation.task === 'scan')
     return studiesUI.start();
@@ -1082,7 +1158,8 @@ async function runCalculation(purpose = 'calculation', override = {}) {
       throw new Error(
         'Prepare reference orbitals again to obtain their formatted starting coefficients.',
       );
-    if (['optimize', 'excitedOptimize'].includes(s.task) && Number($('memory').value) < 32000000) {
+    const actualTask=s.mode==='expert'?settingsFromInput(input.dal,input.mol).task:s.task;
+    if (['optimize', 'optimizeFrequencies', 'excitedOptimize'].includes(actualTask) && Number($('memory').value) < 32000000) {
       $('memory').value = '32000000';
       session.memory = '32000000';
       notice('Geometry optimization uses 256 MB of Dalton work memory.');
@@ -1107,6 +1184,8 @@ async function runCalculation(purpose = 'calculation', override = {}) {
             ? project.expert.name
             : `${s.method === 'DFT' ? s.functional : METHODS[s.method].label} · ${TASKS[s.task]}`),
       studyId: override.studyId,
+      workflowId: override.workflowId,
+      recoveryOf: override.recoveryOf,
       stepId: override.stepId,
       purpose,
       created: new Date().toISOString(),
@@ -1151,6 +1230,10 @@ async function runCalculation(purpose = 'calculation', override = {}) {
     }, 300);
     let tail = '';
     liveOutputTail = '';
+    $('live-diagnostics').hidden=false;
+    $('live-diagnostics').textContent='Waiting for the first SCF iteration…';
+    let lastLiveUpdate=0;
+    const optimizerProgress=geometryProgress();run.geometrySteps=optimizerProgress.rows;
     worker = executionWorker(job.processes);
     startupController = null;
     let settle;
@@ -1161,6 +1244,8 @@ async function runCalculation(purpose = 'calculation', override = {}) {
     const failed = (message) => {
       run.status = 'failed';
       run.failure = message;
+      if(liveOutputTail&&!outputArtifact(run))run.artifacts.push({name:'DALTON.OUTPUT-TAIL.txt',data:enc.encode(liveOutputTail)});
+      if(!run.results)run.results=parseOutput(liveOutputTail,run.settings);
       run.elapsedMs = performance.now() - started;
       log(`\n${message}\n`, true);
       settle(run);
@@ -1185,11 +1270,13 @@ async function runCalculation(purpose = 'calculation', override = {}) {
       }
       if (run.status === 'cancelled') return;
       if (data.type === 'output') {
+        optimizerProgress.append(data.text);
         liveOutputTail = (liveOutputTail + data.text).slice(-262144);
         log(data.text, data.source === 'stderr');
         tail = (tail + data.text).slice(-20000);
         const found = phaseFromOutput(tail);
         if (found) phase = found;
+        if(performance.now()-lastLiveUpdate>400){lastLiveUpdate=performance.now();renderLiveProgress(liveOutputTail,optimizerProgress.rows);}
       } else if (data.type === 'status') phase = data.text;
       else if (data.type === 'error') failed(data.text);
       else if (data.type === 'done') {
@@ -1218,7 +1305,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
             run.status = 'failed';
             run.failure = run.failure ?? run.results.issues.join(' ');
           }
-          if (['optimize', 'excitedOptimize'].includes(s.task) && purpose !== 'coordinate') {
+          if (['optimize', 'optimizeFrequencies', 'excitedOptimize'].includes(actualTask) && purpose !== 'coordinate') {
             const m = getMolden(run);
             if (m?.optimization.energy.length) run.results.energy = m.optimization.energy.at(-1);
             if (run.status === 'completed' && !run.results.optimizationConverged) {
@@ -1251,6 +1338,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
               run.failure = e.message;
             }
           }
+          rememberOptimizedGeometry(project,run);
           settle(run);
           liveCompletion = null;
           finish();
@@ -1269,7 +1357,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
                 'Reference orbitals are ready. Inspect and select the active space below.',
               !!run.failure,
             );
-          } else if (!override.studyId) {
+          } else if (!override.studyId && !override.workflowId) {
             setStage('results');
             if (run.failure) notice(run.failure, true);
           }
@@ -1685,6 +1773,7 @@ const studiesUI = studyWorkspace({
     await viewer.representation($('representation').value === 'space', $('atom-labels').checked, displayedLabels);
   },
 });
+initializeLayout();
 $('export-xyz').onclick = () => download('molecule.xyz', toXYZ(p().molecule));
 for (const id of ['measure-a', 'measure-b', 'measure-c', 'measure-d'])
   $(id).onchange = updateMeasurement;
@@ -1709,11 +1798,13 @@ $('choose-sdf').onclick = guard(async () => {
 $('cancel-sdf').onclick = () => $('sdf-dialog').close();
 const numeric = new Set([
   'responseFrequency',
+  'ramanWavelength',
   'excitedStates',
   'targetState',
   'charge',
   'multiplicity',
   'maxSteps',
+  'scfMaxIterations',
   'frozenCore',
   'activeElectrons',
   'activeOrbitals',
@@ -1827,16 +1918,9 @@ async function showDipole() {
   if (!vec || !molden) throw new Error('Load a result with dipole components.');
   const atoms = molden.geometry.atoms,
     center = ['x', 'y', 'z'].map((k) => atoms.reduce((s, a) => s + a[k], 0) / atoms.length);
-  return viewer.dipole(vec, center, $('dipole-convention').value);
+  return viewer.dipole(vec, center, 'chemistry');
 }
 $('show-dipole').onchange = guard(showDipole);
-$('dipole-convention').onchange = guard(async () => {
-  session.dipoleConvention = $('dipole-convention').value;
-  const run = currentRun();
-  updateDipoleControl(run?.results, run, false);
-  if ($('show-dipole').checked) await showDipole();
-  scheduleSave();
-});
 $('show-homo').onclick = guard(() => selectOrbital(molden.homo));
 $('show-lumo').onclick = guard(() => selectOrbital(molden.lumo));
 $('hide-orbital').onclick = guard(async () => {

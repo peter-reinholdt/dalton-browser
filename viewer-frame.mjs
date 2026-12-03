@@ -79,7 +79,7 @@ window.addEventListener('message', (event) => {
       case 'dipole': {
         script('draw ID "daltonDipole" delete;draw ID "daltonDipoleTail" delete;');
         if (data.vector) {
-          const display = dipoleDisplay(data.vector, data.origin, data.convention ?? 'physical');
+          const display = dipoleDisplay(data.vector, data.origin, 'chemistry');
           if (display.visible) {
             script(
               `draw ID "daltonDipole" arrow {${data.origin.join(' ')}} {${display.tip.join(' ')}} color [150,60,95] width 0.12;` +
@@ -128,6 +128,10 @@ window.addEventListener('message', (event) => {
         break;
       case 'hideOrbital':
         script('mo delete;isosurface delete;');
+        break;
+      case 'highlight':
+        if(!Array.isArray(data.indices)||data.indices.some(i=>!Number.isInteger(i)||i<0||i>9999))throw new NativeError('Invalid atom selection.');
+        script(`select ${data.indices.length?data.indices.map(i=>'atomno='+(i+1)).join(' or '):'none'};set selectionHalos ${data.indices.length?'on':'off'};`);
         break;
       case 'reset':
         script('reset;rotate x 30;rotate y 30;zoom 70;');

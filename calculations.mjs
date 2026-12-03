@@ -8,6 +8,7 @@ export const METHODS = {
     tasks: [
       'energy',
       'optimize',
+      'optimizeFrequencies',
       'frequencies',
       'polarizability',
       'excitations',
@@ -19,6 +20,7 @@ export const METHODS = {
     tasks: [
       'energy',
       'optimize',
+      'optimizeFrequencies',
       'frequencies',
       'polarizability',
       'excitations',
@@ -35,6 +37,7 @@ export const TASKS = {
   energy: 'Single-point energy',
   scan: 'Coordinate scan',
   optimize: 'Geometry optimization',
+  optimizeFrequencies: 'Geometry optimization and frequencies',
   frequencies: 'Harmonic frequencies',
   polarizability: 'Static polarizability',
   excitations: 'Electronic excitations / UV–vis',
@@ -51,7 +54,7 @@ METHODS.CCSD.tasks.push(...CCSD_TASKS);
 METHODS.SOPPA.tasks.push(...SOPPA_TASKS);
 Object.assign(TASKS,Object.fromEntries(Object.entries(PROPERTY_TASKS).map(([key,p])=>[key,p.label])));
 export const DISPERSION_FUNCTIONALS = new Set(['B3LYP','PBE','PBE0','CAM-B3LYP','BP86','BLYP','B3PW91']);
-const nonlinearTasks = new Set(['hyperpolarizability','secondHyperpolarizability','twoPhoton']);
+const nonlinearTasks = new Set(['hyperpolarizability','secondHyperpolarizability','twoPhoton','raman']);
 const nonlinearFunctionals = new Set(['LDA','B3LYP','BLYP','B1LYP','BHandH','BHandHLYP','CAM-B3LYP']);
 export function taskAvailable(settings, task) {
   return !!METHODS[settings.method]?.tasks.includes(task) &&
@@ -59,6 +62,7 @@ export function taskAvailable(settings, task) {
 }
 export const defaults = () => ({
   responseFrequency: 0,
+  ramanWavelength: 532,
   method: 'DFT',
   task: 'energy',
   functional: 'B3LYP',
@@ -72,6 +76,9 @@ export const defaults = () => ({
   multiplicity: 1,
   convergence: 'normal',
   maxSteps: 50,
+  scfMaxIterations: 60,
+  cartesian: false,
+  robustSCF: false,
   frozenCore: 0,
   activeElectrons: 2,
   activeOrbitals: 2,
@@ -129,7 +136,7 @@ export function validateCalculation(mol, s, prepared) {
   if (
     s.task !== 'energy' &&
     mol.atoms.length === 1 &&
-    ['optimize', 'excitedOptimize', 'frequencies'].includes(s.task)
+    ['optimize', 'optimizeFrequencies', 'excitedOptimize', 'frequencies'].includes(s.task)
   )
     errors.push('An isolated atom has no internal geometry to optimize or vibrational modes.');
   if (!['none', 'd3', 'd3bj'].includes(s.dispersion ?? 'none'))
@@ -147,6 +154,7 @@ export function validateCalculation(mol, s, prepared) {
   )
     errors.push('The guided PCM workflow supports HF/DFT energies and ground-state optimization.');
   if (!Number.isFinite(s.responseFrequency ?? 0) || (s.responseFrequency ?? 0) < 0 || (s.responseFrequency ?? 0) > 2) errors.push('Response frequency must be between 0 and 2 Hartree.');
+  if(s.task==='raman' && (!Number.isFinite(s.ramanWavelength)||s.ramanWavelength<200||s.ramanWavelength>2000))errors.push('Choose a Raman wavelength from 200 to 2000 nm.');
   if (['excitations', 'excitedOptimize', 'twoPhoton'].includes(s.task)) {
     if (s.multiplicity !== 1)
       errors.push('Excitations currently require a closed-shell singlet reference.');
@@ -169,6 +177,7 @@ export function validateCalculation(mol, s, prepared) {
   if (!['normal', 'tight'].includes(s.convergence)) errors.push('Choose a convergence preset.');
   if (!Number.isInteger(s.maxSteps) || s.maxSteps < 1 || s.maxSteps > 200)
     errors.push('Maximum geometry steps must be between 1 and 200.');
+  if (!Number.isInteger(s.scfMaxIterations ?? 60) || (s.scfMaxIterations ?? 60)<1 || (s.scfMaxIterations ?? 60)>500) errors.push('SCF iterations must be between 1 and 500.');
   if (
     ['MP2', 'CCSD'].includes(s.method) &&
     (!Number.isInteger(s.frozenCore) || s.frozenCore < 0 || 2 * s.frozenCore >= electrons)
@@ -244,6 +253,7 @@ export function validateCalculation(mol, s, prepared) {
     );
   if (s.task === 'frequencies')
     warnings.push('Harmonic frequencies are most meaningful at a converged stationary geometry.');
+  if(s.task==='raman') warnings.push(`Raman evaluates numerical polarizability derivatives (about ${6*mol.atoms.length} displaced calculations), plus a harmonic Hessian at the current geometry. Use an optimized structure.`);
   return { errors, warnings, electrons, determinants };
 }
 // Permutation includes all orbitals: inactive first, chosen active next, virtual last.
@@ -267,15 +277,18 @@ export function generateInput(mol, s, prepared) {
     (s.method === 'CCSD' ? '.RUN WAVE FUNCTIONS\n' : {
       energy: '.RUN WAVE FUNCTIONS\n',
       optimize: '.OPTIMIZE\n*OPTIMIZE\n.MAX IT\n' + s.maxSteps + '\n',
+      optimizeFrequencies: '.OPTIMIZE\n*OPTIMIZE\n.MAX IT\n' + s.maxSteps + '\n',
       frequencies: '.RUN PROPERTIES\n',
+      raman: '.WALK\n.MAX IT\n0\n*WALK\n.NUMERI\n.DISPLA\n0.001\n',
       polarizability: '.RUN RESPONSE\n',
       excitations: '.RUN RESPONSE\n',
       excitedOptimize: '.OPTIMIZE\n*OPTIMIZE\n.MAX IT\n' + s.maxSteps + '\n',
-      ...Object.fromEntries(Object.entries(PROPERTY_TASKS).map(([key,p]) => [key,p.module === 'properties' ? '.RUN PROPERTIES\n' : '.RUN RESPONSE\n'])),
+      ...Object.fromEntries(Object.entries(PROPERTY_TASKS).filter(([key])=>key!=='raman').map(([key,p]) => [key,p.module === 'properties' ? '.RUN PROPERTIES\n' : '.RUN RESPONSE\n'])),
     }[s.task]);
   if (s.method === 'CCSD' && CCSD_TASKS.includes(s.task))
     dal += '**INTEGRALS\n.DIPLEN\n' + (s.task === 'quadrupole' ? '.THETA\n' : '');
   if (s.task === 'excitedOptimize') dal += '.TRUSTR\n0.15\n';
+  if (s.cartesian && ['optimize','optimizeFrequencies','excitedOptimize'].includes(s.task)) dal += '.CARTES\n';
   if (s.environment === 'water') {
     if (s.task === 'optimize')
       dal = dal.replace(
@@ -315,14 +328,15 @@ export function generateInput(mol, s, prepared) {
   if (s.method === 'DFT' && s.dispersion !== 'none')
     dal += '*DFT INPUT\n' + (s.dispersion === 'd3' ? '.DFTD3\n' : '.DFD3BJ\n');
   dal += `*SCF INPUT\n.THRESH\n${['excitations', 'excitedOptimize'].includes(s.task) ? '1.0D-9' : threshold}\n`;
-  if (s.environment === 'water') dal += '.NO BACKSTEP\n.MAX DIIS\n200\n';
+  dal += `.MAX DIIS\n${s.environment === 'water' || s.robustSCF ? Math.max(200,s.scfMaxIterations) : s.scfMaxIterations}\n`;
+  if (s.environment === 'water' || s.robustSCF) dal += '.NO BACKSTEP\n';
   if (s.multiplicity > 1 && !mr)
     dal += `.DOUBLY OCCUPIED\n${(check.electrons - s.multiplicity + 1) / 2}\n.SINGLY OCCUPIED\n${s.multiplicity - 1}\n`;
   if (s.method === 'CCSD')
     dal += `*CC INPUT\n.CCSD\n.THRENR\n${threshold}\n.THRLEQ\n1.0D-9\n.FREEZE\n${s.frozenCore} 0\n`;
   if (s.method === 'MP2' && s.frozenCore) dal += `*MP2 INPUT\n.MP2 FROZEN\n${s.frozenCore}\n`;
   if (['HF','MP2'].includes(s.method)) dal += '*ORBITAL INPUT\n.PUNCHOUTPUTORBITALS\n';
-  if (s.task === 'frequencies') dal += '**PROPERTIES\n.VIBANA\n';
+  if (['frequencies','optimizeFrequencies'].includes(s.task)) dal += '**PROPERTIES\n.VIBANA\n';
   if (s.task === 'polarizability' && s.method !== 'CCSD')
     dal += '**RESPONSE\n' + (s.method === 'SOPPA' ? '.SOPPA\n' : '') + '*LINEAR\n.DIPLEN\n';
   if (['excitations', 'excitedOptimize'].includes(s.task) && s.method !== 'CCSD')
@@ -362,7 +376,8 @@ export function settingsFromInput(dal, mol) {
   const method=has('CI')?'CI':has('MCSCF')?'CASSCF':has('CCSD')?'CCSD':has('SOPPA')?'SOPPA':has('DFT')?'DFT':has('MP2')?'MP2':has('HF')?'HF':undefined;
   let task=Object.entries(PROPERTY_TASKS).find(([,p])=>p.keyword&&has(p.keyword.slice(1)))?.[0];
   if(method==='CCSD')task=/^\s*\*CCTPA/im.test(dal)?'twoPhoton':/^\s*\*CCCR/im.test(dal)?'secondHyperpolarizability':/^\s*\*CCQR/im.test(dal)?'hyperpolarizability':/^\s*\*CCLR\s*$/im.test(dal)?'polarizability':/^\s*\*CCEXCI/im.test(dal)?'excitations':has('QUADRU')?'quadrupole':has('DIPMOM')?'dipoleMoment':task;
-  task ??= has('TWO-PHOTON')?'twoPhoton':/^\s*\*CUBIC/im.test(dal)?'secondHyperpolarizability':/^\s*\*QUADRATIC/im.test(dal)?'hyperpolarizability':has('VIBANA')?'frequencies':has('OPTIMIZE')?'optimize':has('SINGLE RESIDUE')?'excitations':has('RUN RESPONSE')?'polarizability':'energy';
+  task ??= has('TWO-PHOTON')?'twoPhoton':/^\s*\*CUBIC/im.test(dal)?'secondHyperpolarizability':/^\s*\*QUADRATIC/im.test(dal)?'hyperpolarizability':has('VIBANA')?'frequencies':has('OPTIMIZE')||has('WALK')?'optimize':has('SINGLE RESIDUE')?'excitations':has('RUN RESPONSE')?'polarizability':'energy';
+  if(has('OPTIMIZE')&&has('VIBANA'))task='optimizeFrequencies';
   const count=keyword=>{const m=dal.match(new RegExp('^\\s*\\.'+keyword+'[^\\n]*\\n\\s*([0-9 ]+)','im'));return m?m[1].trim().split(/\s+/).map(Number).reduce((a,b)=>a+b,0):undefined;};
   return {mode:'expert',method,task,basis:/^BASIS\s*\n([^\n]+)/i.exec(mol)?.[1].trim(),
     functional:/^\s*\.DFT\s*\n\s*([^\n]+)/im.exec(dal)?.[1].trim(),

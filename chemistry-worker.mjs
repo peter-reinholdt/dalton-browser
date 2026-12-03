@@ -1,5 +1,6 @@
 import * as OCL from './vendor/openchemlib.mjs';
 import { ELEMENTS, molecule } from './molecules.mjs';
+import { alignGeneratedAtoms } from './orientation.mjs';
 self.onmessage = async ({ data }) => {
   try {
     await OCL.Resources.registerFromUrl(
@@ -41,7 +42,17 @@ self.onmessage = async ({ data }) => {
       data.name || 'Generated molecule',
     );
     result.source = 'generated';
-    result.molfile = generated.toMolfile();
+    result.preparation={method:data.cleanup&&energy!==null?'MMFF94':'Conformer',status:cleanup};
+    const aligned=alignGeneratedAtoms(result.atoms);
+    result.atoms=aligned.atoms;
+    result.alignment={center:'geometry',axes:aligned.kind};
+    // Keep the downloadable/reopened MOL coordinates in the same frame as XYZ.
+    result.atoms.forEach((a,i)=>{generated.setAtomX(i,a.x);generated.setAtomY(i,a.y);generated.setAtomZ(i,a.z);});
+    // OCL's drawing-oriented exporter rescales bonds and flips y/z. Retain its
+    // connectivity/stereo records, but write the actual aligned Å coordinates.
+    const molLines=generated.toMolfile().split('\n');
+    result.atoms.forEach((a,i)=>{molLines[4+i]=[a.x,a.y,a.z].map(v=>v.toFixed(4).padStart(10)).join('')+molLines[4+i].slice(30);});
+    result.molfile=molLines.join('\n');
     result.charge = Array.from({ length: generated.getAllAtoms() }, (_, i) =>
       generated.getAtomCharge(i),
     ).reduce((a, b) => a + b, 0);

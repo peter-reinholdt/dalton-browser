@@ -38,13 +38,16 @@
           hidden
           accept=".xyz,.mol,.sdf,.smi,.smiles,.dal,.json,.inp"
         />
-        <div class="section-label">Try a small molecule</div>
+        <div class="section-label">Project molecules</div>
+        <nav id="project-molecules" aria-label="Project molecules"></nav>
+        <details id="example-library"><summary>Example molecules</summary>
         <div class="examples">
           <button data-example="water">Water <small>Start here</small></button
           ><button data-example="hydrogen">H₂ <small>Explore a CAS</small></button
           ><button data-example="formaldehyde">Formaldehyde <small>π orbitals</small></button
           ><button data-example="benzene">Benzene <small>Aromatic orbitals</small></button>
         </div>
+        </details>
         <div class="section-label">Calculation history</div>
         <nav id="runs" aria-label="Calculation history"></nav>
         <div class="aside-bottom">
@@ -67,6 +70,7 @@
           </div>
         </div>
         <div id="notice" role="status" hidden></div>
+        <div class="geometry-shortcut"><button id="new-geometry-calculation" class="primary" hidden>New calculation with this geometry</button></div>
         <div class="stage-layout" data-active-stage="molecule">
           <section class="content-pane">
             <section id="stage-molecule">
@@ -98,7 +102,7 @@
               >
               <p class="hint">
                 Generation adds hydrogens. The result is a starting geometry for a quantum
-                calculation.
+                calculation, centered at the origin and aligned to molecular axes.
               </p>
               <div id="molecule-facts" class="facts"></div>
               <div class="section-heading">
@@ -234,6 +238,7 @@
                 </div>
                 <label class="field" id="response-frequency-field" hidden>Photon frequency / Hartree<input id="responseFrequency" type="number" min="0" max="2" step="0.001" value="0" /><small id="response-frequency-hint"></small></label>
                 <p id="property-note" class="hint"></p>
+                <label class="field" id="raman-wavelength-field" hidden>Raman incident wavelength / nm<input id="ramanWavelength" type="number" min="200" max="2000" step="any" value="532"></label>
                 <p id="capability-note" class="hint"></p>
                 <div id="cas-panel" class="card" hidden>
                   <h2>Complete active space</h2>
@@ -301,6 +306,9 @@
                         min="0"
                         value="0"
                     /></label>
+                    <label class="field">Maximum SCF iterations<input id="scfMaxIterations" type="number" min="1" max="500" value="60"></label>
+                    <label class="check"><input id="robustSCF" type="checkbox">Disable SCF backsteps</label>
+                    <label class="check"><input id="cartesian" type="checkbox">Optimize in Cartesian coordinates</label>
                   </div>
                 </details>
                 <div id="calculation-checks"></div>
@@ -397,7 +405,7 @@
             </section>
             <section id="stage-results" hidden>
               <div class="eyebrow">EXPLORE YOUR RESULTS</div>
-              <h1 id="results-title">Results</h1>
+              <div class="results-heading"><h1 id="results-title">Results</h1></div>
               <div id="results-content">
                 <p class="intro">Your completed calculations will appear here.</p>
               </div>
@@ -420,11 +428,7 @@
               ><button id="viewer-png" class="outline">Save image</button>
             </div>
             <div class="row wrap dipole-controls">
-              <label class="check"><input id="show-dipole" type="checkbox" aria-describedby="dipole-display-note" disabled /> <span id="dipole-label">Dipole arrow</span></label>
-              <select id="dipole-convention" aria-label="Dipole arrow convention" hidden>
-                <option value="chemistry">Chemistry · δ+ → δ−</option>
-                <option value="physical">Physical μ · − → +</option>
-              </select>
+              <label class="check"><input id="show-dipole" type="checkbox" aria-describedby="dipole-display-note" disabled /> <span id="dipole-label">Dipole moment</span></label><span id="dipole-value" class="hint"></span>
             </div>
             <p id="dipole-display-note" class="hint" hidden></p>
             <section id="calculation-preview" class="input-preview" aria-label="Generated Dalton input" hidden>
@@ -522,6 +526,7 @@
           <summary>
             <span id="output-title">Dalton output & terminal</span><span id="status" role="status">Ready</span>
           </summary>
+          <div id="live-diagnostics" aria-live="polite" hidden></div>
           <div class="terminal-tools">
             <select id="file-select" aria-label="Workspace or result file"></select
             ><button id="download-file" class="text-button">Download file</button

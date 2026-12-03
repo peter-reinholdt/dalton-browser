@@ -3,6 +3,8 @@ import { defaults } from './calculations.mjs';
 import { safeName } from './runtime.mjs';
 import { fingerprint } from './molecules.mjs';
 import { parseMolden } from './results.mjs';
+import { recoverWorkflows } from './workflow.mjs';
+import { recoverGeometries } from './project-geometries.mjs';
 const MAX_BYTES = 128 * 1024 ** 2;
 export function createProject(name = 'Untitled project', mol = example('water')) {
   return {
@@ -13,8 +15,11 @@ export function createProject(name = 'Untitled project', mol = example('water'))
     files: [],
     runs: [],
     structures: [],
+    geometries: [],
     measurements: [],
     studies: [],
+    workflows: [],
+    workflowSettings: { enabled: false, property: 'none' },
     activeStudy: null,
     activeRun: null,
     prepared: null,
@@ -48,6 +53,7 @@ export function migrateSession(session) {
 }
 export function recoverRuns(session) {
   for (const p of session.projects) {
+    recoverWorkflows(p);
     p.calculation = { ...defaults(), ...p.calculation };
     p.structures ??= [];
     p.measurements ??= [];
@@ -62,6 +68,7 @@ export function recoverRuns(session) {
         r.status = 'interrupted';
         r.failure = 'The browser was closed or reloaded during this run.';
       }
+    recoverGeometries(p);
   }
   return session;
 }
@@ -208,6 +215,8 @@ export function importProject(text) {
   )
     throw new Error('Invalid saved measurements.');
   p.id = uid();
+  if(p.geometries&&(!Array.isArray(p.geometries)||p.geometries.some(g=>typeof g.id!=='string'||!Array.isArray(g.molecule?.atoms))))throw new Error('Invalid project geometries.');
+  if(p.workflows && (!Array.isArray(p.workflows)||p.workflows.some(w=>!Array.isArray(w.steps)||!w.molecule?.atoms||!w.settings||w.steps.some(s=>s.runId&&!p.runs.some(r=>r.id===s.runId)))))throw new Error('Invalid workflow references.');
   p.undo = [];
   p.calculation = { ...defaults(), ...p.calculation };
   const ref = p.runs.find((r) => r.id === p.prepared?.runId),
@@ -216,6 +225,7 @@ export function importProject(text) {
   if (mo && punch && p.prepared.fingerprint === fingerprint(p.molecule, p.calculation))
     p.prepared = {
       runId: ref.id,
+      referenceMethod: ref.settings?.method ?? p.prepared.referenceMethod ?? 'HF',
       orbitalCount: parseMolden(new TextDecoder().decode(mo.data)).orbitals.length,
       fingerprint: p.prepared.fingerprint,
       orbitals: new TextDecoder().decode(punch.data),

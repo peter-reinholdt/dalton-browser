@@ -7,6 +7,7 @@ export const FUNCTIONALS = [
   ['CAM-B3LYP','CAM-B3LYP','Range-separated'],
 ];
 export const PROPERTY_TASKS = {
+  raman: {label:'Harmonic Raman spectrum',module:'properties',methods:['HF','DFT'],keyword:'.RAMAN'},
   dipoleMoment: {label:'Correlated dipole moment', module:'cc', methods:['CCSD']},
   nmrShielding: {label:'NMR shieldings', module:'properties', keyword:'.SHIELD', heading:'NMR shielding', unit:'ppm'},
   spinSpin: {label:'NMR spin–spin couplings', module:'properties', keyword:'.SPIN-SPIN', heading:'Spin–spin coupling', unit:'Hz'},
@@ -20,6 +21,10 @@ export const PROPERTY_TASKS = {
 export function propertyInput(task, settings) {
   const p=PROPERTY_TASKS[task];
   if(!p)return '';
+  if(task==='raman'){
+    const response='.RAMAN\n*ABALNR\n.THRESH\n1.0D-8\n.FREQUENCIES\n1\n'+(45.5633525316/settings.ramanWavelength).toPrecision(12)+'\n';
+    return '**START\n'+response+'**EACH STEP\n'+response+'**PROPERTIES\n.VIBANA\n'+response;
+  }
   const frequency=Number(settings.responseFrequency??0).toPrecision(12);
   if(p.module==='properties')return '**PROPERTIES\n'+(settings.method==='SOPPA'?'.SOPPA\n':'')+p.keyword+'\n'+
 
@@ -33,6 +38,14 @@ const value=s=>Number(s.replace(/[dD]/g,'e'));
 export function parsePropertyResults(text, task, method) {
   const spec=PROPERTY_TASKS[task];if(!spec)return null;
   const result={task,label:spec.label,rows:[],tensor:null};
+  if(task==='raman'){
+    const block=text.split(/Raman related properties for freq\./).at(-1)?.split('ConverFac')[0]??'';
+    for(const m of block.matchAll(new RegExp(`^\\s*(\\d+)\\s+${numeric}\\s+${numeric}\\s+${numeric}\\s+${numeric}\\s+${numeric}\\s+${numeric}\\s*$`,'gm')))
+      result.rows.push({mode:Number(m[1]),frequency:value(m[2]),alpha:value(m[3]),beta:value(m[4]),polarized:value(m[5]),depolarized:value(m[6]),ratio:value(m[7])});
+    result.columns=[['mode','Mode'],['frequency','Frequency / cm⁻¹'],['polarized','Polarized intensity'],['depolarized','Depolarized intensity'],['ratio','Depolarization ratio']];
+    result.note='Dalton’s printed polarized/depolarized Raman quantities at the incident wavelength recorded in the input; these are not calibrated experimental intensities.';
+    return result;
+  }
   if(method==='CCSD') {
     if(['hyperpolarizability','secondHyperpolarizability'].includes(task)) {
       result.rows=ccTensor(text,task==='hyperpolarizability'?3:4);
