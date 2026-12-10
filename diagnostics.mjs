@@ -8,7 +8,7 @@ export function diagnoseRun(text,run={}) {
  if(failed && /TROINV|TRAROT|TRCOOR|T matrix|INIRED|redundant coordinate|singular.*(?:coordinate|matrix)/i.test(text+'\n'+(run.failure??'')))
   add('coordinates','Geometry coordinate or derivative failure',reason??'Inspect the last geometry and atom separations. A Cartesian retry is available for guided optimizations.','cartesian');
  if(failed && (/SCF.{0,50}(?:not converged|failed to converge)|wave function not converged|(?:maximum|max).{0,80}(?:SCF|DIIS).{0,80}iterations.{0,30}(?:reached|exceeded)|DIIS.*(?:not converged|failed)/i.test(text)||run.results?.scf?.at(-1)?.length>=50))
-  add('scf','SCF convergence failed','Try more SCF iterations with backsteps disabled. Check charge, multiplicity and the starting geometry.','scf');
+  add('scf','SCF convergence failed','Check charge, multiplicity and the starting geometry. Advanced SCF controls can be edited in the Dalton input preview.');
  if(run.status==='unconverged')add('geometry','Geometry optimization did not converge','Continue from the last exported geometry with additional steps.','continue');
  if(failed&&/basis.*(?:not found|missing|no basis)|cannot.*(?:open|find).*basis/i.test(text))add('basis','Basis data could not be loaded','Check the element coverage and uploaded basis filename.');
  if(failed&&!result.length)add('engine','Calculation stopped',reason??run.failure??'Inspect the saved output for the failing Dalton module.','retry');

@@ -27,6 +27,9 @@ export const METHODS = {
       'excitedOptimize',
     ],
   },
+  HFsrDFT: { label: 'HFsrDFT', tasks: ['energy', 'optimize', 'optimizeFrequencies', 'frequencies', 'polarizability', 'excitations'], rangeSeparated: true },
+  MP2srDFT: { label: 'MP2srDFT', tasks: ['energy'], rangeSeparated: true },
+  CASsrDFT: { label: 'CASsrDFT', tasks: ['energy', 'polarizability', 'excitations'], multireference: true, rangeSeparated: true },
   MP2: { label: 'MP2', tasks: ['energy'] },
   CCSD: { label: 'CCSD', tasks: ['energy'] },
   SOPPA: { label: 'SOPPA', tasks: ['polarizability'] },
@@ -53,6 +56,8 @@ METHODS.CI.tasks = METHODS.CI.tasks.filter(task => !['nmrShielding','magnetizabi
 METHODS.CCSD.tasks.push(...CCSD_TASKS);
 METHODS.SOPPA.tasks.push(...SOPPA_TASKS);
 Object.assign(TASKS,Object.fromEntries(Object.entries(PROPERTY_TASKS).map(([key,p])=>[key,p.label])));
+export const SR_FUNCTIONALS = { srLDA: 'SRLDA', srPBE: 'SRPBEGWS', srTPSS: 'SRTPSS' };
+export const ORBITAL_GUESSES = { HF: 'HF canonical', MP2: 'MP2 natural', 'MP2-MC': 'Approximate MP2 natural (.MP2-MC)' };
 export const DISPERSION_FUNCTIONALS = new Set(['B3LYP','PBE','PBE0','CAM-B3LYP','BP86','BLYP','B3PW91']);
 const nonlinearTasks = new Set(['hyperpolarizability','secondHyperpolarizability','twoPhoton','raman']);
 const nonlinearFunctionals = new Set(['LDA','B3LYP','BLYP','B1LYP','BHandH','BHandHLYP','CAM-B3LYP']);
@@ -66,6 +71,8 @@ export const defaults = () => ({
   method: 'DFT',
   task: 'energy',
   functional: 'B3LYP',
+  srFunctional: 'srPBE',
+  mu: 0.4,
   dispersion: 'none',
   environment: 'gas',
   pcmPrecision: 'course',
@@ -74,11 +81,8 @@ export const defaults = () => ({
   basis: 'def2-SVP',
   charge: 0,
   multiplicity: 1,
-  convergence: 'normal',
   maxSteps: 50,
-  scfMaxIterations: 60,
   cartesian: false,
-  robustSCF: false,
   frozenCore: 0,
   activeElectrons: 2,
   activeOrbitals: 2,
@@ -87,7 +91,7 @@ export const defaults = () => ({
   weights: '1',
   stateAverage: false,
   activeIndices: [],
-  orbitalGuess: 'HF',
+  orbitalGuess: 'MP2',
   mode: 'guided',
 });
 function choose(n, k) {
@@ -130,7 +134,7 @@ export function validateCalculation(mol, s, prepared) {
   if (
     s.multiplicity !== 1 &&
     !METHODS[s.method]?.multireference &&
-    (!['HF', 'DFT'].includes(s.method) || !['energy', 'optimize'].includes(s.task))
+    (!['HF', 'DFT', 'HFsrDFT'].includes(s.method) || !['energy', 'optimize'].includes(s.task))
   )
     errors.push('Open-shell HF/DFT is available for energies and geometry optimization.');
   if (
@@ -167,27 +171,27 @@ export function validateCalculation(mol, s, prepared) {
         `Numerical excited-state optimization needs about ${6 * mol.atoms.length} response calculations per gradient. Larger basis sets can take hours; the study makes this task optional.`,
       );
   }
-  if (s.multiplicity > 1 && ['HF', 'DFT'].includes(s.method))
+  if (s.multiplicity > 1 && ['HF', 'DFT', 'HFsrDFT'].includes(s.method))
     warnings.push(
       'Restricted high-spin reference; singly occupied spatial orbitals share the same spin.',
     );
   if (!/^[A-Za-z0-9_+*()-]+$/.test(s.basis)) errors.push('Choose a bundled basis set.');
   if (s.method === 'DFT' && !FUNCTIONALS.some(([name]) => name === s.functional))
     errors.push('Choose a supported built-in functional.');
-  if (!['normal', 'tight'].includes(s.convergence)) errors.push('Choose a convergence preset.');
+  if (METHODS[s.method]?.rangeSeparated) {
+    if (!Object.hasOwn(SR_FUNCTIONALS, s.srFunctional)) errors.push('Choose srLDA, srPBE or srTPSS.');
+    if (!Number.isFinite(s.mu) || s.mu <= 0 || s.mu > 10) errors.push('Range separation μ must be greater than zero and at most 10 bohr⁻¹.');
+  }
   if (!Number.isInteger(s.maxSteps) || s.maxSteps < 1 || s.maxSteps > 200)
     errors.push('Maximum geometry steps must be between 1 and 200.');
-  if (!Number.isInteger(s.scfMaxIterations ?? 60) || (s.scfMaxIterations ?? 60)<1 || (s.scfMaxIterations ?? 60)>500) errors.push('SCF iterations must be between 1 and 500.');
   if (
-    ['MP2', 'CCSD'].includes(s.method) &&
+    ['MP2', 'MP2srDFT', 'CCSD'].includes(s.method) &&
     (!Number.isInteger(s.frozenCore) || s.frozenCore < 0 || 2 * s.frozenCore >= electrons)
   )
     errors.push('Frozen-core count must leave correlated electrons.');
   let determinants = null;
   if (METHODS[s.method]?.multireference) {
-    if (!['HF','MP2'].includes(s.orbitalGuess ?? 'HF')) errors.push('Choose HF canonical or MP2 natural starting orbitals.');
-    if (s.orbitalGuess === 'MP2' && (!prepared?.orbitals || prepared.referenceMethod !== 'MP2' || prepared.fingerprint !== fingerprint(mol,s)))
-      errors.push('Prepare MP2 natural orbitals for this geometry and basis before running the active-space calculation.');
+    if (!Object.hasOwn(ORBITAL_GUESSES, s.orbitalGuess ?? 'MP2')) errors.push('Choose HF, MP2 or approximate MP2 starting orbitals.');
     if (s.stateAverage)
       errors.push(
         'State-averaged CASSCF is unavailable: this Dalton version parses .MCAVER but does not apply its weights in orbital optimization. Use state-specific CASSCF or CAS-CI roots.',
@@ -222,7 +226,7 @@ export function validateCalculation(mol, s, prepared) {
     }
     try {
       const { roots } = rootsAndWeights(s);
-      if (!s.stateAverage && s.method === 'CASSCF' && roots.length !== 1)
+      if (!s.stateAverage && s.method !== 'CI' && roots.length !== 1)
         errors.push(
           'State-specific CASSCF takes one root; enable state averaging for several roots.',
         );
@@ -268,9 +272,8 @@ export function generateInput(mol, s, prepared) {
   if (s.task === 'scan') throw new Error('Coordinate scans generate a separate input for each point.');
   const check = validateCalculation(mol, s, prepared);
   if (check.errors.length) throw new Error(check.errors.join('\n'));
-  const mr = METHODS[s.method].multireference,
-    threshold = s.convergence === 'tight' ? '1.0D-10' : '1.0D-8';
-  const usePrepared = mr && prepared?.orbitals && (s.activeIndices.length || s.orbitalGuess === 'MP2');
+  const mr = METHODS[s.method].multireference, sr = METHODS[s.method].rangeSeparated;
+  const usePrepared = mr && prepared?.orbitals && prepared.fingerprint === fingerprint(mol,s) && (s.activeIndices.length > 0 || s.orbitalGuess !== 'HF');
   let dal =
     '**DALTON INPUT\n' +
     (s.multiplicity > 1 && !mr ? '.DIRECT\n' : '') +
@@ -297,17 +300,17 @@ export function generateInput(mol, s, prepared) {
       );
     dal += '*PCM\n.SOLVNT\nWATER\n.RET\n100\n*PCMCAV\n.OLDCEN\n';
   }
-  dal +=
-    '**WAVE FUNCTIONS\n' +
-    (s.method === 'DFT'
-      ? `.DFT\n${s.functional}\n`
-      : mr && (usePrepared || s.multiplicity !== 1)
-        ? ''
-        : '.HF\n');
-  if (s.method === 'MP2' || s.method === 'SOPPA') dal += '.MP2\n';
+  if (sr) dal += `**INTEGRALS\n*TWOINT\n.ERF\n${s.mu}\n`;
+  dal += '**WAVE FUNCTIONS\n';
+  if (s.method === 'DFT') dal += `.DFT\n${s.functional}\n`;
+  else if (!mr || (!usePrepared && s.multiplicity === 1)) dal += sr ? '.HFSRDFT\n' : '.HF\n';
+  const mcStart = mr && (s.method !== 'CI' || s.orbitalGuess !== 'HF') && !usePrepared && s.multiplicity === 1;
+  if (s.method === 'MP2' || s.method === 'MP2srDFT' || s.method === 'SOPPA' || mcStart)
+    dal += s.orbitalGuess === 'MP2-MC' && (mcStart || s.orbitalPreparation) ? '.MP2-MC\n' : sr ? '.MP2SRDFT\n' : '.MP2\n';
+  if (sr) dal += `.SRFUN\n${SR_FUNCTIONALS[s.srFunctional]}\n`;
   if (s.method === 'CCSD') dal += '.CC\n';
   if (mr) {
-    dal += s.method === 'CI' ? '.CI\n' : '.MCSCF\n';
+    dal += s.method === 'CI' ? '.CI\n' : sr ? '.MCSRDFT\n' : '.MCSCF\n';
     dal += `*CONFIGURATION INPUT\n.SYMMETRY\n1\n.SPIN MUL\n${s.multiplicity}\n.INACTIVE\n${s.inactive}\n.ELECTRONS\n${s.activeElectrons}\n.CAS SPACE\n${s.activeOrbitals}\n`;
     const { roots, weights } = rootsAndWeights(s);
     if (s.method === 'CI') dal += `*CI INPUT\n.CIROOTS\n${Math.max(...roots)}\n`;
@@ -327,20 +330,18 @@ export function generateInput(mol, s, prepared) {
   }
   if (s.method === 'DFT' && s.dispersion !== 'none')
     dal += '*DFT INPUT\n' + (s.dispersion === 'd3' ? '.DFTD3\n' : '.DFD3BJ\n');
-  dal += `*SCF INPUT\n.THRESH\n${['excitations', 'excitedOptimize'].includes(s.task) ? '1.0D-9' : threshold}\n`;
-  dal += `.MAX DIIS\n${s.environment === 'water' || s.robustSCF ? Math.max(200,s.scfMaxIterations) : s.scfMaxIterations}\n`;
-  if (s.environment === 'water' || s.robustSCF) dal += '.NO BACKSTEP\n';
+  if (s.multiplicity > 1 && !mr) dal += '*SCF INPUT\n';
   if (s.multiplicity > 1 && !mr)
     dal += `.DOUBLY OCCUPIED\n${(check.electrons - s.multiplicity + 1) / 2}\n.SINGLY OCCUPIED\n${s.multiplicity - 1}\n`;
   if (s.method === 'CCSD')
-    dal += `*CC INPUT\n.CCSD\n.THRENR\n${threshold}\n.THRLEQ\n1.0D-9\n.FREEZE\n${s.frozenCore} 0\n`;
-  if (s.method === 'MP2' && s.frozenCore) dal += `*MP2 INPUT\n.MP2 FROZEN\n${s.frozenCore}\n`;
-  if (['HF','MP2'].includes(s.method)) dal += '*ORBITAL INPUT\n.PUNCHOUTPUTORBITALS\n';
+    dal += `*CC INPUT\n.CCSD\n.FREEZE\n${s.frozenCore} 0\n`;
+  if (['MP2','MP2srDFT'].includes(s.method) && s.frozenCore) dal += `*MP2 INPUT\n.MP2 FROZEN\n${s.frozenCore}\n`;
+  if (['HF','MP2','HFsrDFT','MP2srDFT'].includes(s.method)) dal += '*ORBITAL INPUT\n.PUNCHOUTPUTORBITALS\n';
   if (['frequencies','optimizeFrequencies'].includes(s.task)) dal += '**PROPERTIES\n.VIBANA\n';
   if (s.task === 'polarizability' && s.method !== 'CCSD')
     dal += '**RESPONSE\n' + (s.method === 'SOPPA' ? '.SOPPA\n' : '') + '*LINEAR\n.DIPLEN\n';
   if (['excitations', 'excitedOptimize'].includes(s.task) && s.method !== 'CCSD')
-    dal += `**RESPONSE\n${s.method === 'HF' ? '.CIS\n' : s.method === 'DFT' ? '.TDA\n' : s.method === 'SOPPA' ? '.SOPPA\n' : ''}*LINEAR\n.SINGLE RESIDUE\n.DIPLEN\n.ROOTS\n${s.excitedStates}\n.THCPP\n1.0D-8\n`;
+    dal += `**RESPONSE\n${s.method === 'HF' ? '.CIS\n' : s.method === 'DFT' ? '.TDA\n' : s.method === 'SOPPA' ? '.SOPPA\n' : ''}*LINEAR\n.SINGLE RESIDUE\n.DIPLEN\n.ROOTS\n${s.excitedStates}\n`;
   dal += s.method === 'CCSD' ? ccResponseInput(s) : propertyInput(s.task, s);
   const numerical =
     s.task === 'excitedOptimize' ||
@@ -373,7 +374,7 @@ export function generateInput(mol, s, prepared) {
 // supported result metadata from the immutable input used for this run.
 export function settingsFromInput(dal, mol) {
   const has=keyword=>new RegExp('^\\s*\\.'+keyword+'(?:\\s|$)','im').test(dal);
-  const method=has('CI')?'CI':has('MCSCF')?'CASSCF':has('CCSD')?'CCSD':has('SOPPA')?'SOPPA':has('DFT')?'DFT':has('MP2')?'MP2':has('HF')?'HF':undefined;
+  const method=has('MCSRDFT')?'CASsrDFT':has('MP2SRDFT')?'MP2srDFT':has('HFSRDFT')?(has('MP2-MC')?'MP2srDFT':'HFsrDFT'):has('CI')?'CI':has('MCSCF')?'CASSCF':has('CCSD')?'CCSD':has('SOPPA')?'SOPPA':has('DFT')?'DFT':has('MP2')||has('MP2-MC')?'MP2':has('HF')?'HF':undefined;
   let task=Object.entries(PROPERTY_TASKS).find(([,p])=>p.keyword&&has(p.keyword.slice(1)))?.[0];
   if(method==='CCSD')task=/^\s*\*CCTPA/im.test(dal)?'twoPhoton':/^\s*\*CCCR/im.test(dal)?'secondHyperpolarizability':/^\s*\*CCQR/im.test(dal)?'hyperpolarizability':/^\s*\*CCLR\s*$/im.test(dal)?'polarizability':/^\s*\*CCEXCI/im.test(dal)?'excitations':has('QUADRU')?'quadrupole':has('DIPMOM')?'dipoleMoment':task;
   task ??= has('TWO-PHOTON')?'twoPhoton':/^\s*\*CUBIC/im.test(dal)?'secondHyperpolarizability':/^\s*\*QUADRATIC/im.test(dal)?'hyperpolarizability':has('VIBANA')?'frequencies':has('OPTIMIZE')||has('WALK')?'optimize':has('SINGLE RESIDUE')?'excitations':has('RUN RESPONSE')?'polarizability':'energy';
@@ -381,5 +382,8 @@ export function settingsFromInput(dal, mol) {
   const count=keyword=>{const m=dal.match(new RegExp('^\\s*\\.'+keyword+'[^\\n]*\\n\\s*([0-9 ]+)','im'));return m?m[1].trim().split(/\s+/).map(Number).reduce((a,b)=>a+b,0):undefined;};
   return {mode:'expert',method,task,basis:/^BASIS\s*\n([^\n]+)/i.exec(mol)?.[1].trim(),
     functional:/^\s*\.DFT\s*\n\s*([^\n]+)/im.exec(dal)?.[1].trim(),
+    ...(has('MP2-MC') ? {orbitalGuess:'MP2-MC'} : {}),
+    mu: dal.match(/^\s*\.ERF\s*\n\s*([\d.eEdD+-]+)/im) ? Number(dal.match(/^\s*\.ERF\s*\n\s*([\d.eEdD+-]+)/im)[1].replace(/[dD]/,'e')) : undefined,
+    srFunctional: Object.entries(SR_FUNCTIONALS).find(([,name])=>new RegExp('^\\s*'+name+'\\s*$','im').test(dal))?.[0],
     inactive:count('INACTIVE'),activeOrbitals:count('CAS SPACE'),excitedStates:count(method==='CCSD'?'NCCEXCI':'ROOTS')};
 }

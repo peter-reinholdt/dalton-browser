@@ -1,6 +1,6 @@
 import { loadEngineAssets } from '../engine-assets.mjs';
 export function executionProfile(settings) {
-  if(settings.mode==='expert'||!['HF','DFT','MP2','SOPPA','CCSD','CASSCF','CI'].includes(settings.method))return null;
+  if(settings.mode==='expert'||!['HF','DFT','MP2','SOPPA','CCSD','CASSCF','CI','HFsrDFT','MP2srDFT','CASsrDFT'].includes(settings.method))return null;
   return `${settings.method}:${settings.task}:${settings.environment??'gas'}:${Number(settings.multiplicity)===1?'closed':'open'}`;
 }
 export function mpiAvailability(manifest,scope=globalThis) {
@@ -14,6 +14,7 @@ export function validateExecution(processes,settings,manifest,scope=globalThis) 
   if(processes===1)return null;
   const unavailable=mpiAvailability(manifest,scope);if(unavailable)throw new Error(unavailable);
   const profile=executionProfile(settings);
+  if(/srDFT$/.test(settings.method??'')&&['frequencies','optimizeFrequencies'].includes(settings.task))throw new Error('Dalton’s srDFT molecular Hessian is not implemented for MPI. Choose one process for harmonic frequencies.');
   if(settings.method==='CCSD')throw new Error('Dalton’s CC driver is not MPI-parallelized. Choose one process for CCSD energies and properties.');
   if(settings.method==='SOPPA'&&['nmrShielding','magnetizability','opticalRotation','spinSpin'].includes(settings.task))throw new Error('SOPPA magnetic properties require one process for reliable results. Excitations and polarizability can use MPI.');
   if(!profile||!manifest.mpi.capabilities.includes(profile))throw new Error('This calculation is available with one process. Its MPI path has not been validated.');

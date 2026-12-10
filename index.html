@@ -205,6 +205,10 @@
                     </select></label
                   >
                 </div>
+                <div id="srdft-fields" class="form-grid" hidden>
+                  <label class="field">Short-range functional<select id="srFunctional"><option>srLDA</option><option selected>srPBE</option><option>srTPSS</option></select></label>
+                  <label class="field">Range separation μ / bohr⁻¹<input id="mu" type="number" min="0.001" max="10" step="0.05" value="0.4"></label>
+                </div>
                 <div class="form-grid">
                   <label class="field" id="dispersion-field"
                     >Dispersion<select id="dispersion">
@@ -279,20 +283,15 @@
                       placeholder="1,1 for equal weights"
                   /></label>
                   <p id="cas-estimate" class="hint"></p>
-                  <label class="field">Starting orbitals<select id="orbitalGuess"><option value="HF">HF canonical orbitals</option><option value="MP2">MP2 natural orbitals</option></select></label>
+                  <label class="field">Starting orbitals<select id="orbitalGuess"><option value="HF">HF canonical orbitals</option><option value="MP2" selected>MP2 natural orbitals</option><option value="MP2-MC">Approximate MP2 natural · .MP2-MC</option></select></label>
                   <button id="prepare-orbitals" class="outline">Prepare reference orbitals</button>
                   <p id="prepared-status" class="hint"></p>
                   <div id="active-orbitals"></div>
                 </div>
                 <details>
-                  <summary>Convergence and resources</summary>
+                  <summary>Geometry and correlation settings</summary>
                   <div class="form-grid">
-                    <label class="field"
-                      >Convergence<select id="convergence">
-                        <option value="normal">Normal</option>
-                        <option value="tight">Tight</option>
-                      </select></label
-                    ><label class="field" id="steps-field"
+                    <label class="field" id="steps-field"
                       >Maximum geometry steps<input
                         id="maxSteps"
                         type="number"
@@ -306,8 +305,6 @@
                         min="0"
                         value="0"
                     /></label>
-                    <label class="field">Maximum SCF iterations<input id="scfMaxIterations" type="number" min="1" max="500" value="60"></label>
-                    <label class="check"><input id="robustSCF" type="checkbox">Disable SCF backsteps</label>
                     <label class="check"><input id="cartesian" type="checkbox">Optimize in Cartesian coordinates</label>
                   </div>
                 </details>

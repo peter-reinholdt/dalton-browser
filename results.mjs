@@ -13,7 +13,10 @@ export function parseOutput(text, settings = {}) {
   for (const [method, pattern] of Object.entries({
     HF: `Final\\s+HF\\s+energy:\\s*${N}`,
     DFT: `Final\\s+(?:DFT|KS(?:-DFT)?)\\s+energy:\\s*${N}`,
-    MP2: `(?:Total MP2\\s+energy\\s*[:=]|Final MP2 energy:|@\\s*=\\s*MP2 second order energy\\s*:)\\s*${N}`,
+    MP2: `(?:Total MP2\\s+energy\\s*[:=]|Final MP2 energy:|@\\s*=\\s*(?:Scaled )?MP2 second order energy\\s*:)\\s*${N}`,
+    HFsrDFT: `Final\\s+HF-SRDFT\\s+energy:\\s*${N}`,
+    MP2srDFT: `@\\s*=\\s*MP2 short-range DFT second order energy\\s*:\\s*${N}`,
+    CASsrDFT: `Final\\s+MC-SRDFT\\s+energy:\\s*${N}`,
     CASSCF: `Final MCSCF energy:\\s*${N}`,
     CCSD: `Total CCSD\\s+energy\\s*:\\s*${N}`,
   })) {
@@ -35,7 +38,7 @@ export function parseOutput(text, settings = {}) {
         ?.energy ?? states[0].energy;
   let method = settings.method;
   if (!method)
-    method = ['CCSD', 'CASSCF', 'CI', 'MP2', 'DFT', 'HF'].find((m) => energies[m] != null);
+    method = ['CCSD','CASsrDFT','CASSCF','CI','MP2srDFT','MP2','HFsrDFT','DFT','HF'].find((m) => energies[m] != null);
   const energy = energies[method] ?? (method === 'SOPPA' ? energies.MP2 : null) ?? null;
   let dipoleAu = last(text, `Total dipole moment \\(a\\.u\\.\\)\\s*=\\s*${N}`),
     dipoleDebye = last(text, `Total dipole moment \\(Debye\\)\\s*=\\s*${N}`);
@@ -147,7 +150,7 @@ export function parseOutput(text, settings = {}) {
     optimizationConverged,
     intensities,
     property: parsePropertyResults(text, settings.task, method),
-    response: ['CI','CASSCF','SOPPA','CCSD'].includes(method) && settings.task === 'excitations' ? parsePrintedResponse(text, settings, energy) : null,
+    response: ['CI','CASSCF','CASsrDFT','HFsrDFT','SOPPA','CCSD'].includes(method) && settings.task === 'excitations' ? parsePrintedResponse(text, settings, energy) : null,
     provenance: 'Parsed from DALTON.OUT',
   };
 }
@@ -239,7 +242,7 @@ export function parseMolden(text) {
     o.coefficients = Array.from({ length: basisCount }, (_, i) => o.coefficients[i] ?? 0);
   }
   const energiesMeaningful =
-    orbitals.some((o) => Math.abs(o.energy ?? 0) > 1e-10) && !/(MC-SCF|MCSCF|\bCI\b)/i.test(title);
+    orbitals.some((o) => Math.abs(o.energy ?? 0) > 1e-10) && !/(MC-SCF|MCSCF|MC-SRDFT|\bCI\b)/i.test(title);
   const occupied = orbitals.filter((o) => o.occupation > 1e-5).sort((a, b) => b.energy - a.energy),
     virtual = orbitals.filter((o) => o.occupation <= 1e-5).sort((a, b) => a.energy - b.energy);
   const frequencies = (find('FREQ')?.lines ?? [])
@@ -328,9 +331,9 @@ export function parseMolden(text) {
     optimization,
     convergence,
     supported,
-    orbitalProvenance: /wave function type\s*:\s*MP2\b/i.test(title)
-      ? 'MP2 natural orbitals. Their occupations are correlated; this export has no orbital energies.'
-      : /MC-SCF|MCSCF|\bCI\b/i.test(title)
+    orbitalProvenance: /wave function type\s*:\s*(?:SOS-|SCS-)?MP2\b/i.test(title)
+      ? `${/wave function type\s*:\s*SOS-MP2/i.test(title) ? 'Approximate SOS-MP2' : /MP2-srDFT/i.test(title) ? 'MP2srDFT' : 'MP2'} natural orbitals. Their occupations are correlated; this export has no orbital energies.`
+      : /MC-SCF|MCSCF|MC-SRDFT|\bCI\b/i.test(title)
         ? 'Multireference orbitals; occupations are analysis values unless explicitly identified as natural orbitals.'
         : 'HF/DFT reference molecular orbitals',
   };
@@ -347,6 +350,8 @@ export function phaseFromOutput(text) {
 export function compatibleRuns(a, b) {
   const state = run => run.settings?.task === 'excitedOptimize' ? `excited:${run.settings.targetState}` : 'ground';
   if (state(a) !== state(b)) return false;
+  const approximate=run=>!!run.settings?.orbitalPreparation && run.settings.orbitalGuess === 'MP2-MC';
+  if(approximate(a)!==approximate(b))return false;
   if (a.settings?.mode === 'expert' || b.settings?.mode === 'expert') return false;
   if (
     a.status !== 'completed' ||
@@ -369,6 +374,7 @@ export function compatibleRuns(a, b) {
       'method',
       'basis',
       'functional',
+      ...(/srDFT$/.test(s.method ?? '') ? ['srFunctional','mu'] : []),
       'dispersion',
       'environment',
       'charge',

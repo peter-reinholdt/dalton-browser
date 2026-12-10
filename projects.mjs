@@ -225,7 +225,7 @@ export function importProject(text) {
   if (mo && punch && p.prepared.fingerprint === fingerprint(p.molecule, p.calculation))
     p.prepared = {
       runId: ref.id,
-      referenceMethod: ref.settings?.method ?? p.prepared.referenceMethod ?? 'HF',
+      referenceMethod: ref.settings?.orbitalPreparation ? ref.settings.orbitalGuess : ref.settings?.method ?? p.prepared.referenceMethod ?? 'HF',
       orbitalCount: parseMolden(new TextDecoder().decode(mo.data)).orbitals.length,
       fingerprint: p.prepared.fingerprint,
       orbitals: new TextDecoder().decode(punch.data),

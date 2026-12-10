@@ -154,6 +154,7 @@ export function fingerprint(mol, settings) {
     basis: settings.basis,
     charge: settings.charge,
     multiplicity: settings.multiplicity,
+    ...(/srDFT$/.test(settings.method ?? '') ? {srFunctional:settings.srFunctional ?? 'srPBE',mu:settings.mu ?? 0.4} : {}),
   });
 }
 export function measurement(atoms) {

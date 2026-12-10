@@ -1334,3 +1334,16 @@ footer { flex-shrink: 0; }
 .geometry-shortcut button { max-width: 100%; }
 #live-diagnostics h3 { color: #284f3e; }
 #live-diagnostics .hint { color: #546f60; }
+
+.orbital-grid-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; font-size:12px; }
+.orbital-grid-toolbar button { padding:5px 10px; }
+.orbital-selection { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); gap:8px; max-height:min(65vh,680px); overflow:auto; padding:2px; }
+.orbital-selection .orbital-card { border:2px solid var(--line); border-radius:8px; overflow:hidden; min-width:0; background:#fff; }
+.orbital-selection .orbital-card.selected { border-color:#23765e; background:#e9f4ed; }
+.orbital-selection label { display:grid; grid-template-columns:20px 1fr; gap:5px; border:0; padding:7px; cursor:pointer; font-size:12px; }
+.orbital-selection img { width:100%; height:auto; aspect-ratio:4/3; object-fit:contain; grid-column:1/-1; background:white; }
+.orbital-selection span,.orbital-selection small { grid-column:1/-1; }
+.orbital-selection small { min-height:1em; }
+.orbital-selection input { margin:0; }
+.orbital-selection button { display:block; margin:0 6px 6px; }
+.orbital-thumbnail-renderer { position:fixed; left:-10000px; top:0; width:240px; height:180px; overflow:hidden; pointer-events:none; }

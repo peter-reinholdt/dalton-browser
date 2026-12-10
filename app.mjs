@@ -20,6 +20,7 @@ import {
 } from './molecules.mjs';
 import {
   METHODS,
+  ORBITAL_GUESSES,
   FUNCTIONALS,
   PROPERTY_TASKS,
   settingsFromInput,
@@ -40,6 +41,7 @@ import {
   importProject,
 } from './projects.mjs';
 import { parseOutput, parseMolden, phaseFromOutput, compatibleRuns, csv } from './results.mjs';
+import { OrbitalSelectionGrid, selectedActiveSpace } from './orbital-selection.mjs';
 import { MolecularViewer } from './viewer.mjs';
 import { linePlot, spectrum, xyPlot } from './plots.mjs';
 import { coordinate, resultGeometry } from './geometry.mjs';
@@ -380,7 +382,9 @@ function updateMeasurement({ scanType } = {}) {
 }
 function renderCalculation() {
   const s = p().calculation;
-  s.orbitalGuess ??= 'HF';
+  s.orbitalGuess ??= 'MP2';
+  s.srFunctional ??= 'srPBE';
+  s.mu ??= 0.4;
   studiesUI?.syncSelection(null, false);
   for (const [key] of Object.entries(defaults())) {
     const el = $(key);
@@ -419,6 +423,7 @@ function renderCalculation() {
   if (!catalog.some((b) => b.name === s.basis)) $('basis').add(new Option(s.basis, s.basis));
   $('basis').value = s.basis;
   $('guided-panel').hidden = false;
+  $('srdft-fields').hidden = !METHODS[s.method]?.rangeSeparated;
   $('functional-field').hidden = !['HF', 'DFT'].includes(s.method);
   $('calculation-preview').hidden = stage !== 'calculation';
   $('stage-studies').hidden = stage !== 'calculation' || s.task !== 'scan';
@@ -433,14 +438,16 @@ function renderCalculation() {
   $('response-frequency-hint').textContent = s.responseFrequency > 0 ? `${(s.responseFrequency*EV).toFixed(4)} eV · ${(HC/(s.responseFrequency*EV)).toFixed(1)} nm` : 'Static field';
   $('property-note').textContent = PROPERTY_TASKS[s.task] ? 'Property tensors are reported in Dalton’s result coordinate frame. Inspect the full output above for conventions and individual contributions.' : '';
   $('cas-panel').hidden = !METHODS[s.method].multireference;
-  $('average-field').hidden = s.method !== 'CASSCF';
+  $('average-field').hidden = !['CASSCF','CASsrDFT'].includes(s.method);
   $('stateAverage').disabled = true;
   $('average-field').title =
     'This Dalton version parses .MCAVER but does not implement weighted orbital optimization.';
   $('weights-field').hidden = !s.stateAverage;
   $('steps-field').hidden = !['optimize', 'optimizeFrequencies', 'excitedOptimize', 'scan'].includes(s.task);
-  $('frozen-field').hidden = !['MP2', 'CCSD'].includes(s.method);
-  $('capability-note').textContent = s.method === 'CCSD'
+  $('frozen-field').hidden = !['MP2', 'MP2srDFT', 'CCSD'].includes(s.method);
+  $('capability-note').textContent = METHODS[s.method]?.rangeSeparated
+    ? 'Long-range wave function + short-range functional. srPBE uses the Goll–Werner–Stoll form. Guided geometry and frequency tasks currently use one process.'
+    : s.method === 'CCSD'
     ? 'CCSD properties use the native coupled-cluster response driver, which requires one process in this Dalton version.'
     : s.method === 'SOPPA'
       ? 'SOPPA uses an MP2 reference. Excitations and polarizability support MPI; magnetic properties require one process.'
@@ -472,8 +479,8 @@ function renderCalculation() {
     s.multiplicity !== 1
       ? 'Reference preparation is currently available for singlets; use expert input for restricted open-shell starting orbitals.'
       : p().prepared
-        ? `${p().prepared.referenceMethod === 'MP2' ? 'MP2 natural' : 'HF canonical'} reference ready. Select active orbitals below. Unselected orbitals fill the inactive and virtual spaces.`
-        : `Prepare ${s.orbitalGuess === 'MP2' ? 'MP2 natural' : 'HF canonical'} orbitals to select them visually. Without a selection, Dalton uses its default orbital ordering.`;
+        ? `${ORBITAL_GUESSES[p().prepared.referenceMethod] ?? p().prepared.referenceMethod} reference ready. Toggle orbital pictures to define the active space.`
+        : `Prepare ${ORBITAL_GUESSES[s.orbitalGuess]} orbitals to select them visually. Without a selection, MCSCF starts from ${s.orbitalGuess === 'MP2-MC' ? 'approximate MP2' : 'MP2'} orbitals automatically.`;
   renderActiveOrbitals();
   const executionError = renderExecution();
   $('run').disabled =
@@ -485,6 +492,8 @@ function getMolden(run) {
   if (!file) return null;
   const data = parseMolden(dec.decode(file.data));
   data.geometry = resultGeometry(run, data);
+  if(run.settings?.orbitalPreparation && run.settings.orbitalGuess === 'MP2-MC')
+    data.orbitalProvenance='Approximate MP2 natural starting orbitals (.MP2-MC): SOS-MP2 with frozen core and the occupied–virtual density correction omitted. Occupations are fractional; no orbital energies are exported.';
   for (const frame of data.trajectory)
     if (frame.atoms.length === data.geometry.atoms.length)
       frame.atoms.forEach((a, i) => (a.id = data.geometry.atoms[i].id));
@@ -513,48 +522,34 @@ function getMolden(run) {
 function preparedRun() {
   return p().runs.find((r) => r.id === p().prepared?.runId);
 }
+let activeOrbitalGrid;
 function renderActiveOrbitals() {
-  const el = $('active-orbitals');
-  el.replaceChildren();
-  const run = preparedRun();
-  if (!run || p().prepared.fingerprint !== fingerprint(p().molecule, p().calculation)) return;
+  activeOrbitalGrid ??= new OrbitalSelectionGrid($('active-orbitals'));
+  const run = preparedRun(), s=p().calculation;
+  const locked=s.activeIndices.length>0;
+  for(const name of ['activeElectrons','activeOrbitals','inactive']) {
+    $(name).readOnly=locked;
+    $(name).title=locked?'Determined by the selected orbitals. Clear the selection to enter counts manually.':'';
+  }
+  if (!METHODS[s.method]?.multireference || !run || p().prepared.fingerprint !== fingerprint(p().molecule,s)) { activeOrbitalGrid.clear(); return; }
   let data;
-  try {
-    data = getMolden(run);
-  } catch {
-    return;
-  }
-  if (!data) return;
-  const list = document.createElement('div');
-  list.className = 'orbital-selection';
-  for (const o of data.orbitals) {
-    const label = document.createElement('label'),
-      input = document.createElement('input'),
-      text = document.createElement('span'),
-      button = document.createElement('button');
-    input.type = 'checkbox';
-    input.checked = p().calculation.activeIndices.includes(o.id);
-    input.disabled = busy;
-    input.setAttribute('aria-label', `Active orbital ${o.id}`);
-    input.onchange = () => {
-      const set = new Set(p().calculation.activeIndices);
-      input.checked ? set.add(o.id) : set.delete(o.id);
-      p().calculation.activeIndices = [...set].sort((a, b) => a - b);
-      renderCalculation();
-      scheduleSave();
-    };
-    text.textContent = `MO ${o.id} · occ ${o.occupation.toFixed(5)}${!data.energiesMeaningful || o.energy == null ? '' : ` · ${o.energy.toFixed(4)} Eh`}`;
-    button.textContent = 'View';
-    button.className = 'text-button';
-    button.type = 'button';
-    button.onclick = guard(async () => {
-      await showMolden(run);
-      await selectOrbital(o.id);
-    });
-    label.append(input, text, button);
-    list.append(label);
-  }
-  el.append(list);
+  try { data=getMolden(run); } catch { activeOrbitalGrid.clear(); return; }
+  if(!data?.orbitals.length) {activeOrbitalGrid.clear();return;}
+  const electrons=validateMolecule(p().molecule,s.charge,s.multiplicity).electrons;
+  activeOrbitalGrid.update({key:run.id,orbitals:data.orbitals,selected:s.activeIndices,busy,electrons,
+    text:dec.decode(artifact(run,'molden.inp').data),
+    native:artifact(run,'DALTON.AOP') ? dec.decode(artifact(run,'DALTON.AOP').data) : null,
+    geometry:data.geometry,
+    onSelect:(id,checked)=>{
+      const selected=new Set(s.activeIndices); checked?selected.add(id):selected.delete(id);
+      s.mode='guided';
+      Object.assign(s,selectedActiveSpace([...selected],electrons,data.orbitals.length,s.multiplicity));
+      renderCalculation();scheduleSave();
+      $('active-orbitals').querySelector(`[aria-label="Active orbital ${id}"]`)?.focus({preventScroll:true});
+    },
+    onClear:()=>{s.mode='guided';s.activeIndices=[];renderCalculation();scheduleSave();},
+    onView:guard(async id=>{await showMolden(run);await selectOrbital(id);}),
+  });
 }
 function updateDipoleControl(results = null, run = null, reset = true) {
   const vector = results?.dipoleComponents;
@@ -812,7 +807,7 @@ function renderResults() {
     });
   }
   $('results-title').textContent = run.name;
-  el.innerHTML = `<p class="intro">${escape(run.status)} · ${escape(run.created ? new Date(run.created).toLocaleString() : '')}<br>${escape(r.method ?? s.method ?? 'Expert input')} ${escape(s.method === 'DFT' ? s.functional : '')} / ${escape(s.basis ?? 'See input')} · ${((run.elapsedMs ?? 0) / 1000).toFixed(2)} s · ${run.execution?.effectiveProcesses ?? 1} ${(run.execution?.effectiveProcesses ?? 1) > 1 ? 'MPI processes' : 'process'}</p>${run.failure ? `<p class="error">${escape(run.failure)}</p>` : ''}${s.environment === 'water' ? `<p class="hint">PCM water · atomic-sphere cavity${s.task === 'optimize' ? ` · Force norm criterion ${s.pcmPrecision === 'strict' ? '1e-4' : '1e-3'} a.u.` : ''}</p>` : ''}${(r.issues ?? []).map((t) => `<p class="warning">${escape(t)}</p>`).join('')}${run.omitted?.length ? `<p class="warning">Artifacts omitted because of export limits: ${run.omitted.map((f) => escape(f.name)).join(', ')}.</p>` : ''}<div class="metric-grid"><div class="metric"><small>${s.task === 'excitedOptimize' ? 'Excited-state total' : escape(s.method === 'SOPPA' ? 'MP2 reference' : r.method ?? s.method ?? '')} energy / Eh</small><b>${r.energy == null ? 'Unavailable' : r.energy.toFixed(10)}</b></div><div class="metric"><small>Total molecular dipole${s.method === 'CCSD' && r.dipoleModel !== 'CCSD' ? ' (HF reference)' : ['excitations', 'excitedOptimize'].includes(s.task) ? ' (ground-state reference)' : ''} / Debye</small><b>${r.dipoleDebye == null ? 'Unavailable' : r.dipoleDebye.toFixed(5)}</b></div></div><div class="result-actions"><button id="clone-run" class="outline">Edit & rerun</button><button id="raw-output" class="outline" ${!outputArtifact(run) ? 'disabled' : ''}>Download output${artifact(run, 'DALTON.OUT') ? '' : ' tail'}</button><button id="run-inputs" class="outline">Download inputs</button><button id="export-results" class="outline">Results CSV</button><button id="delete-run" class="text-button">Delete run</button></div>`;
+  el.innerHTML = `<p class="intro">${escape(run.status)} · ${escape(run.created ? new Date(run.created).toLocaleString() : '')}<br>${escape(r.method ?? s.method ?? 'Expert input')} ${escape(s.method === 'DFT' ? s.functional : METHODS[s.method]?.rangeSeparated ? `${s.srFunctional} · μ=${s.mu}` : '')} / ${escape(s.basis ?? 'See input')} · ${((run.elapsedMs ?? 0) / 1000).toFixed(2)} s · ${run.execution?.effectiveProcesses ?? 1} ${(run.execution?.effectiveProcesses ?? 1) > 1 ? 'MPI processes' : 'process'}</p>${run.failure ? `<p class="error">${escape(run.failure)}</p>` : ''}${s.environment === 'water' ? `<p class="hint">PCM water · atomic-sphere cavity${s.task === 'optimize' ? ` · Force norm criterion ${s.pcmPrecision === 'strict' ? '1e-4' : '1e-3'} a.u.` : ''}</p>` : ''}${(r.issues ?? []).map((t) => `<p class="warning">${escape(t)}</p>`).join('')}${run.omitted?.length ? `<p class="warning">Artifacts omitted because of export limits: ${run.omitted.map((f) => escape(f.name)).join(', ')}.</p>` : ''}<div class="metric-grid"><div class="metric"><small>${s.task === 'excitedOptimize' ? 'Excited-state total' : escape(s.method === 'SOPPA' ? 'MP2 reference' : r.method ?? s.method ?? '')} energy / Eh</small><b>${r.energy == null ? 'Unavailable' : r.energy.toFixed(10)}</b></div><div class="metric"><small>Total molecular dipole${s.method === 'CCSD' && r.dipoleModel !== 'CCSD' ? ' (HF reference)' : ['excitations', 'excitedOptimize'].includes(s.task) ? ' (ground-state reference)' : ''} / Debye</small><b>${r.dipoleDebye == null ? 'Unavailable' : r.dipoleDebye.toFixed(5)}</b></div></div><div class="result-actions"><button id="clone-run" class="outline">Edit & rerun</button><button id="raw-output" class="outline" ${!outputArtifact(run) ? 'disabled' : ''}>Download output${artifact(run, 'DALTON.OUT') ? '' : ' tail'}</button><button id="run-inputs" class="outline">Download inputs</button><button id="export-results" class="outline">Results CSV</button><button id="delete-run" class="text-button">Delete run</button></div>`;
   if (run.execution?.ranks?.length) {
     const total = run.execution.ranks.reduce((sum, rank) => sum + (rank.wasmMemoryBytes ?? 0), 0);
     el.insertAdjacentHTML('beforeend', `<details><summary>MPI process diagnostics · ${(total / 1024 ** 3).toFixed(2)} GiB of WASM heaps</summary><pre>${escape(JSON.stringify(run.execution.ranks, null, 2))}</pre>${(run.rankLogs ?? []).map(log => `<details><summary>Rank ${log.rank} output tail</summary><pre>${escape(log.text)}</pre></details>`).join('')}</details>`);
@@ -869,12 +864,11 @@ function renderResults() {
   spectroscopyResults(run,data,{element:el,$,escape,save,download,guard,animate:index=>animateMode(run,index),highlight:async labels=>{await showMolden(run);await viewer.highlight(labels.map(label=>data?.atomLabels.indexOf(label)).filter(i=>i>=0));}});
   const diagnostics=diagnoseRun(outputArtifact(run)?dec.decode(outputArtifact(run).data):'',run);
   if(diagnostics.length) {
-    el.insertAdjacentHTML('beforeend',`<section class="card"><h2>Calculation diagnostics & recovery</h2>${diagnostics.map(d=>`<div class="warning"><strong>${escape(d.title)}</strong><p>${escape(d.detail)}</p>${d.action&&run.settings?.mode!=='expert'?`<button class="outline" data-recover="${d.action}">${{memory:'Retry with more memory',cartesian:'Retry in Cartesian coordinates',scf:'Retry with 200 SCF iterations',continue:'Continue from last geometry',retry:'Retry calculation'}[d.action]}</button>`:''}</div>`).join('')}</section>`);
+    el.insertAdjacentHTML('beforeend',`<section class="card"><h2>Calculation diagnostics & recovery</h2>${diagnostics.map(d=>`<div class="warning"><strong>${escape(d.title)}</strong><p>${escape(d.detail)}</p>${d.action&&run.settings?.mode!=='expert'?`<button class="outline" data-recover="${d.action}">${{memory:'Retry with more memory',cartesian:'Retry in Cartesian coordinates',continue:'Continue from last geometry',retry:'Retry calculation'}[d.action]}</button>`:''}</div>`).join('')}</section>`);
     for(const button of el.querySelectorAll('[data-recover]'))button.onclick=guard(async()=>{
       if(busy||studyRunning)throw Error('Finish the running calculation first.');
       const settings={...defaults(),...run.settings,mode:'guided'},action=button.dataset.recover;
       if(action==='memory') {const options=[...$('memory').options].map(o=>Number(o.value)),words=options.find(n=>n>(run.execution?.workspaceWords??16000000));if(!words)throw Error('Already at this build’s work-memory limit. Reduce the basis or MPI process count.');$('memory').value=String(words);session.memory=String(words);}
-      if(action==='scf'){settings.scfMaxIterations=200;settings.robustSCF=true;}
       if(action==='cartesian')settings.cartesian=true;
       if(action==='continue')settings.maxSteps=Math.min(200,Math.max(100,settings.maxSteps));
       const geometry=['optimize','optimizeFrequencies','excitedOptimize'].includes(settings.task)&&data?.trajectory?.length?data.trajectory.at(-1):run.molecule;
@@ -1125,7 +1119,9 @@ async function runCalculation(purpose = 'calculation', override = {}) {
   if (purpose === 'prepare') {
     if (s.multiplicity !== 1)
       throw new Error('Reference preparation currently requires a singlet.');
-    s.method = s.orbitalGuess === 'MP2' ? 'MP2' : 'HF';
+    const sr=METHODS[s.method]?.rangeSeparated;
+    s.method = s.orbitalGuess === 'HF' ? (sr?'HFsrDFT':'HF') : (sr?'MP2srDFT':'MP2');
+    s.orbitalPreparation=true;
     s.frozenCore = 0;
     s.task = 'energy';
     s.mode = 'guided';
@@ -1179,10 +1175,10 @@ async function runCalculation(purpose = 'calculation', override = {}) {
       name:
         override.name ??
         (purpose === 'prepare'
-          ? (s.method === 'MP2' ? 'MP2 natural orbital reference' : 'HF canonical orbital reference')
+          ? `${ORBITAL_GUESSES[s.orbitalGuess]} orbital reference${METHODS[s.method]?.rangeSeparated ? ' · '+s.srFunctional : ''}`
           : s.mode === 'expert'
             ? project.expert.name
-            : `${s.method === 'DFT' ? s.functional : METHODS[s.method].label} · ${TASKS[s.task]}`),
+            : `${s.method === 'DFT' ? s.functional : METHODS[s.method].label}${METHODS[s.method]?.rangeSeparated ? ' / '+s.srFunctional+' · μ='+s.mu : ''} · ${TASKS[s.task]}`),
       studyId: override.studyId,
       workflowId: override.workflowId,
       recoveryOf: override.recoveryOf,
@@ -1328,7 +1324,7 @@ async function runCalculation(purpose = 'calculation', override = {}) {
               if (data?.orbitals.length && artifact(run, 'DALTON.MOPUN'))
                 project.prepared = {
                   runId: run.id,
-                  referenceMethod: s.method,
+                  referenceMethod: s.orbitalGuess,
                   orbitalCount: data.orbitals.length,
                   fingerprint: fingerprint(project.molecule, project.calculation),
                   orbitals: dec.decode(artifact(run, 'DALTON.MOPUN').data),
@@ -1804,7 +1800,7 @@ const numeric = new Set([
   'charge',
   'multiplicity',
   'maxSteps',
-  'scfMaxIterations',
+  'mu',
   'frozenCore',
   'activeElectrons',
   'activeOrbitals',
@@ -1815,6 +1811,7 @@ for (const key of Object.keys(defaults())) {
   if (!el || ['mode', 'activeIndices'].includes(key)) continue;
   el.onchange = () => {
     const s = p().calculation;
+    const wasSr=!!METHODS[s.method]?.rangeSeparated;
     s.mode = 'guided';
     if (key === 'method' && el.value === 'SCF') {
       s.method = $('functional').value === 'HF' ? 'HF' : 'DFT';
@@ -1825,9 +1822,10 @@ for (const key of Object.keys(defaults())) {
       s[key] = el.type === 'checkbox' ? el.checked : numeric.has(key) ? Number(el.value) : el.value;
     }
     if (key === 'method' || key === 'functional') {
+      if(wasSr !== !!METHODS[s.method]?.rangeSeparated) { p().prepared=null;s.activeIndices=[]; }
       if (s.method !== 'DFT' || !DISPERSION_FUNCTIONALS.has(s.functional)) s.dispersion = 'none';
       s.task = taskAvailable(s,s.task) ? s.task : METHODS[s.method].tasks[0];
-      if (s.method !== 'CASSCF') s.stateAverage = false;
+      if (!['CASSCF','CASsrDFT'].includes(s.method)) s.stateAverage = false;
       const electrons = validateMolecule(p().molecule, s.charge, s.multiplicity).electrons;
       if (
         METHODS[s.method].multireference &&
@@ -1836,12 +1834,12 @@ for (const key of Object.keys(defaults())) {
       )
         s.inactive = (electrons - s.activeElectrons) / 2;
     }
-    if (['basis', 'charge', 'multiplicity', 'orbitalGuess'].includes(key)) {
+    if (['basis', 'charge', 'multiplicity', 'orbitalGuess', 'srFunctional', 'mu'].includes(key)) {
       p().prepared = null;
       s.activeIndices = [];
     }
     if (key === 'task' && s.task === 'opticalRotation' && !s.responseFrequency) s.responseFrequency = HC / (589.3 * EV);
-    if (key === 'activeOrbitals') s.activeIndices = [];
+    if (['activeOrbitals','activeElectrons','inactive'].includes(key)) s.activeIndices = [];
     if (key === 'activeElectrons') {
       const remaining =
         validateMolecule(p().molecule, s.charge, s.multiplicity).electrons - s.activeElectrons;

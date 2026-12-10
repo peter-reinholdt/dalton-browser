@@ -8,7 +8,7 @@ self.onmessage = ({ data }) => {
       self.postMessage({ id: data.id });
     } else if (data.action === 'cube') {
       if (!basis) throw new Error('Load native orbital data first.');
-      const options = data.quality === 'standard' ? { spacing: 0.1, maxVoxels: 2000000 } : {};
+      const options = data.quality === 'preview' ? {spacing:0.22,maxVoxels:300000} : data.quality === 'standard' ? { spacing: 0.1, maxVoxels: 2000000 } : {};
       const { values, ...result } = orbitalCube(basis, data.index, geometry, options);
       self.postMessage({ id: data.id, result: { ...result, quality: data.quality } });
     }

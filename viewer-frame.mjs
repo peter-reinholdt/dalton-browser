@@ -59,7 +59,7 @@ function load(text, preserve = false) {
   );
   if (preserve && orientation?.moveTo) script(orientation.moveTo);
 }
-window.addEventListener('message', (event) => {
+window.addEventListener('message', async (event) => {
   if (
     event.source !== parent ||
     event.origin !== location.origin ||
@@ -133,6 +133,9 @@ window.addEventListener('message', (event) => {
         if(!Array.isArray(data.indices)||data.indices.some(i=>!Number.isInteger(i)||i<0||i>9999))throw new NativeError('Invalid atom selection.');
         script(`select ${data.indices.length?data.indices.map(i=>'atomno='+(i+1)).join(' or '):'none'};set selectionHalos ${data.indices.length?'on':'off'};`);
         break;
+      case 'thumbnailStyle':
+        script('select all;spacefill 8%;wireframe 0.06;label off;');
+        break;
       case 'reset':
         script('reset;rotate x 30;rotate y 30;zoom 70;');
         break;
@@ -141,6 +144,9 @@ window.addEventListener('message', (event) => {
         break;
       case 'png': {
         script('refresh;');
+        // JSmol can schedule the canvas repaint after scriptWait returns.
+        // Capture the requested MO, rather than the previous canvas frame.
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
         const canvas = applet._canvas ?? document.querySelector('#applet canvas');
         if (!canvas) throw new NativeError('Could not export an image.');
         result = canvas.toDataURL('image/png');

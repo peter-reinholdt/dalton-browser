@@ -1,9 +1,9 @@
 {
-  "wasmSha256": "5a4a33963f498bdcd4d5c41d7ebe5c3721e72717a1bb3936bdb2fae24e8ecdc2",
+  "wasmSha256": "3aa86f0c3d15a010d0d2205260db369dc976ca5621d60207bdf956686fa9c09c",
   "glueSha256": "d83bae0dbc737803570bb7fb96bc30357b7786a86e020e50be6d3d6c03d1671d",
-  "sourceTreeSha256": "9c3236700a11b5c19d2bffa267b26e7275f0fbc852c4a69af63e402d8a6573a7",
+  "sourceTreeSha256": "e9f8edf0c82cdfa1ccfbd22465bc5a516d0ed8c2cf89d403dacb17055c358e75",
   "maxAtomTypes": 64,
-  "revision": "296b6c52992968adc4bd2e5d175cb225940da0a6",
+  "revision": "d38d179cc728235fd11e43a4b7b205c36395031c",
   "preset": "wasm-mpi-openblas",
   "serial": false,
   "scientificFixes": [
@@ -165,6 +165,9 @@
       "CASSCF:secondHyperpolarizability:gas:closed",
       "CASSCF:spinSpin:gas:closed",
       "CASSCF:twoPhoton:gas:closed",
+      "CASsrDFT:energy:gas:closed",
+      "CASsrDFT:excitations:gas:closed",
+      "CASsrDFT:polarizability:gas:closed",
       "CI:energy:gas:closed",
       "CI:excitations:gas:closed",
       "CI:hyperpolarizability:gas:closed",
@@ -211,7 +214,11 @@
       "HF:secondHyperpolarizability:gas:closed",
       "HF:spinSpin:gas:closed",
       "HF:twoPhoton:gas:closed",
+      "HFsrDFT:energy:gas:closed",
+      "HFsrDFT:excitations:gas:closed",
+      "HFsrDFT:polarizability:gas:closed",
       "MP2:energy:gas:closed",
+      "MP2srDFT:energy:gas:closed",
       "SOPPA:excitations:gas:closed",
       "SOPPA:polarizability:gas:closed"
     ]
