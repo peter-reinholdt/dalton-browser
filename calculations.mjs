@@ -1,3 +1,4 @@
+import { permuteStartingOrbitals } from './starting-orbitals.mjs';
 import { FUNCTIONALS, PROPERTY_TASKS, propertyInput } from './properties.mjs';
 import { CCSD_TASKS, SOPPA_TASKS, ccResponseInput } from './correlated.mjs';
 export { FUNCTIONALS, PROPERTY_TASKS } from './properties.mjs';
@@ -320,13 +321,7 @@ export function generateInput(mol, s, prepared) {
         (s.stateAverage
           ? `.MCAVER\n${roots.length}\n${roots.join(' ')}\n${weights.map((w) => w.toPrecision(14)).join(' ')}\n`
           : `.STATE\n${roots[0]}\n`);
-    if (usePrepared) {
-      dal += '*ORBITAL INPUT\n.MOSTART\n FORM18\n';
-      if(s.activeIndices.length) {
-        const permutation = orbitalPermutation(s, prepared.orbitalCount);
-        dal += `.REORDER\n${permutation.length}\n${permutation.map((old, i) => `${i + 1} ${old}`).join(' ')}\n`;
-      }
-    }
+    if (usePrepared) dal += '*ORBITAL INPUT\n.MOSTART\n FORM18\n';
   }
   if (s.method === 'DFT' && s.dispersion !== 'none')
     dal += '*DFT INPUT\n' + (s.dispersion === 'd3' ? '.DFTD3\n' : '.DFD3BJ\n');
@@ -365,7 +360,9 @@ export function generateInput(mol, s, prepared) {
     dal:
       dal +
       '**END OF DALTON INPUT\n' +
-      (usePrepared ? prepared.orbitals + '\n' : ''),
+      (usePrepared ? (s.activeIndices.length
+        ? permuteStartingOrbitals(prepared.orbitals, orbitalPermutation(s, prepared.orbitalCount))
+        : prepared.orbitals) + '\n' : ''),
     mol: toDaltonMolecule(mol, s),
   };
 }

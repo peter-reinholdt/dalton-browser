@@ -1,7 +1,7 @@
 {
-  "wasmSha256": "3aa86f0c3d15a010d0d2205260db369dc976ca5621d60207bdf956686fa9c09c",
+  "wasmSha256": "af1c49d511c17131d0b77a4e55d6cd6016454940faf8de7275ad8db05a3fc64b",
   "glueSha256": "d83bae0dbc737803570bb7fb96bc30357b7786a86e020e50be6d3d6c03d1671d",
-  "sourceTreeSha256": "e9f8edf0c82cdfa1ccfbd22465bc5a516d0ed8c2cf89d403dacb17055c358e75",
+  "sourceTreeSha256": "da180c8ada3946270b70e262545b43e97d22da3ec1401374bc9057508e85f864",
   "maxAtomTypes": 64,
   "revision": "d38d179cc728235fd11e43a4b7b205c36395031c",
   "preset": "wasm-mpi-openblas",
